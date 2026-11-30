@@ -45,7 +45,8 @@ openusage daily --provider claude_code --offline   # local-only, no network
 - `--json` emits a stable JSON document (`{ kind, rows, totals, note }`) you can
   pipe into `jq`.
 - `--breakdown` / `-b` adds a per-model breakdown beneath each row.
-- `--since` / `--until` take `YYYY-MM-DD` and are inclusive.
+- `--since` / `--until` take inclusive dates (`YYYY-MM-DD`) in your local timezone.
+- Daily, weekly, and monthly reports use the same local calendar to group timestamped usage.
 - `--provider` and `--project` filter the stream.
 - `--mode` chooses how cost is derived:
   - `calculate` (default) recomputes from tokens at current rates,

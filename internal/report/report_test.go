@@ -82,6 +82,54 @@ func TestBuild_MonthlyBuckets(t *testing.T) {
 	}
 }
 
+func TestBuild_PeriodicBucketsUseReportCalendar(t *testing.T) {
+	location := time.FixedZone("CDT", -5*60*60)
+	events := []Event{
+		ev("2026-06-01T04:30:00Z", "claude_code", "opus", 1, 100, 10),
+		ev("2026-06-01T06:30:00+02:00", "codex", "gpt", 2, 200, 20),
+		ev("2026-06-01T05:30:00Z", "claude_code", "opus", 4, 400, 40),
+	}
+	since := time.Date(2026, 5, 31, 0, 0, 0, 0, location)
+	until := time.Date(2026, 5, 31, 23, 59, 59, 999999999, location)
+	tests := []struct {
+		name   string
+		kind   Kind
+		monday bool
+		key    string
+	}{
+		{"daily", KindDaily, true, "2026-05-31"},
+		{"weekly Monday start", KindWeekly, true, "2026-05-25"},
+		{"weekly Sunday start", KindWeekly, false, "2026-05-31"},
+		{"monthly", KindMonthly, true, "2026-05"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rep := Build(events, Options{
+				Kind:             tt.kind,
+				Since:            since,
+				Until:            until,
+				WeekStartMonday:  tt.monday,
+				CalendarLocation: location,
+			})
+			if len(rep.Rows) != 1 || rep.Rows[0].Key != tt.key || rep.Totals.Input != 300 {
+				t.Fatalf("got rows %+v and %d input tokens, want one %s row and 300 input tokens", rep.Rows, rep.Totals.Input, tt.key)
+			}
+		})
+	}
+}
+
+func TestBuild_WeeklyBucketWhenLocalMidnightWasSkipped(t *testing.T) {
+	location, err := time.LoadLocation("America/Santiago")
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := []Event{ev("2026-09-06T04:30:00Z", "claude_code", "opus", 1, 100, 10)}
+	rep := Build(events, Options{Kind: KindWeekly, CalendarLocation: location})
+	if len(rep.Rows) != 1 || rep.Rows[0].Key != "2026-09-06" {
+		t.Fatalf("weekly rows = %+v, want week starting 2026-09-06", rep.Rows)
+	}
+}
+
 func TestBuild_SessionGrouping(t *testing.T) {
 	mk := func(day, sess, model string, cost float64) Event {
 		e := ev(day, "claude_code", model, cost, 10, 1)

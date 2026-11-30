@@ -29,7 +29,10 @@ func TestFromSnapshots_DailySeries(t *testing.T) {
 		}
 	}
 	// Aggregating these into a daily report should preserve the per-day cost.
-	rep := Build(events, Options{Kind: KindDaily})
+	rep := Build(events, Options{Kind: KindDaily, CalendarLocation: time.Local})
+	if len(rep.Rows) != 2 || rep.Rows[0].Key != "2026-06-01" || rep.Rows[1].Key != "2026-06-02" {
+		t.Fatalf("daily snapshot rows = %+v, want 2026-06-01 and 2026-06-02", rep.Rows)
+	}
 	if rep.Totals.Cost != 4.0 {
 		t.Errorf("total cost = %v, want 4.0", rep.Totals.Cost)
 	}
