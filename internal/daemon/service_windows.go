@@ -67,11 +67,9 @@ func (m ServiceManager) Start() error {
 	return err
 }
 
-// taskXML builds a Task Scheduler 1.2 definition: a logon trigger for the
-// current user, least-privilege interactive token (no stored password), restart
-// on failure, and a cmd.exe action that runs the daemon with stdout/stderr
-// redirected to the same log files macOS/Linux use, so StartupDiagnostics can
-// tail them identically.
+// taskXML builds a Task Scheduler definition with a per-user logon trigger,
+// an interactive token, and restart on failure. Schema 1.6 supports hiding
+// the console while Task Scheduler still runs the daemon directly.
 func (m ServiceManager) taskXML() (string, error) {
 	u, err := user.Current()
 	if err != nil {
@@ -83,7 +81,7 @@ func (m ServiceManager) taskXML() (string, error) {
 	// daemon child — running openusage directly lets uninstall actually stop it.
 	args := fmt.Sprintf(`telemetry daemon run --socket-path "%s"`, m.socketPath)
 	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-16"?>
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+<Task version="1.6" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
     <Description>OpenUsage Telemetry Daemon</Description>
   </RegistrationInfo>
@@ -120,6 +118,7 @@ func (m ServiceManager) taskXML() (string, error) {
     <Exec>
       <Command>%s</Command>
       <Arguments>%s</Arguments>
+      <HideAppWindow>true</HideAppWindow>
     </Exec>
   </Actions>
 </Task>`, userID, userID, xmlEscape(m.exePath), xmlEscape(args)), nil
