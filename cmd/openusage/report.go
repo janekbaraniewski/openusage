@@ -103,12 +103,23 @@ func bindReportFlags(cmd *cobra.Command, f *reportFlags, kind report.Kind) {
 }
 
 func runReport(kind report.Kind, f *reportFlags) error {
+	weekStartMonday := true
+	if kind == report.KindWeekly {
+		switch strings.ToLower(strings.TrimSpace(f.weekStart)) {
+		case "monday":
+		case "sunday":
+			weekStartMonday = false
+		default:
+			return fmt.Errorf("invalid --week-start %q: want monday or sunday", f.weekStart)
+		}
+	}
+
 	opts := report.Options{
 		Kind:            kind,
 		Breakdown:       f.breakdown,
 		Provider:        strings.TrimSpace(f.provider),
 		Project:         strings.TrimSpace(f.project),
-		WeekStartMonday: !strings.EqualFold(strings.TrimSpace(f.weekStart), "sunday"),
+		WeekStartMonday: weekStartMonday,
 		TopModels:       f.topModels,
 		Now:             time.Now(),
 	}
