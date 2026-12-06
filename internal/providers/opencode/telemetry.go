@@ -115,7 +115,7 @@ func (p *Provider) DefaultCollectOptions() shared.TelemetryCollectOptions {
 	home, _ := os.UserHomeDir()
 	return shared.TelemetryCollectOptions{
 		Paths: map[string]string{
-			"db_path": filepath.Join(home, ".local", "share", "opencode", "opencode.db"),
+			"db_path": openCodeDatabasePath(home),
 		},
 		PathLists: map[string][]string{
 			"events_dirs": {
