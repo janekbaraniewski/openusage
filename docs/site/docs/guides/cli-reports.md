@@ -33,6 +33,9 @@ only in the periodic reports.
 Where a tool records tokens but no cost, the cost is computed from token counts
 via the pricing layer (online); pass `--offline` to skip that.
 
+For Codex, reports split cached input and reasoning into their own token counts.
+Report totals and estimated costs count each token once.
+
 ### Common flags
 
 ```bash
