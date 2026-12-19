@@ -103,6 +103,7 @@ func bindReportFlags(cmd *cobra.Command, f *reportFlags, kind report.Kind) {
 }
 
 func runReport(kind report.Kind, f *reportFlags) error {
+	now := time.Now()
 	opts := report.Options{
 		Kind:            kind,
 		Breakdown:       f.breakdown,
@@ -110,14 +111,16 @@ func runReport(kind report.Kind, f *reportFlags) error {
 		Project:         strings.TrimSpace(f.project),
 		WeekStartMonday: !strings.EqualFold(strings.TrimSpace(f.weekStart), "sunday"),
 		TopModels:       f.topModels,
-		Now:             time.Now(),
+		Now:             now,
+
+		CalendarLocation: now.Location(),
 	}
 
 	var err error
-	if opts.Since, err = parseReportDate(f.since, false); err != nil {
+	if opts.Since, err = parseReportDate(f.since, false, opts.CalendarLocation); err != nil {
 		return fmt.Errorf("invalid --since: %w", err)
 	}
-	if opts.Until, err = parseReportDate(f.until, true); err != nil {
+	if opts.Until, err = parseReportDate(f.until, true, opts.CalendarLocation); err != nil {
 		return fmt.Errorf("invalid --until: %w", err)
 	}
 
@@ -247,21 +250,21 @@ func claudeCodeConversationEvents(mode claude_code.CostMode, offline bool) ([]re
 	return ccevents.Conversations(mode, offline)
 }
 
-// parseReportDate parses a YYYY-MM-DD bound in the local timezone. For the
+// parseReportDate parses a YYYY-MM-DD bound in the report timezone. For the
 // upper bound it returns the last instant of the day so the range is inclusive.
-func parseReportDate(s string, endOfDay bool) (time.Time, error) {
+func parseReportDate(s string, endOfDay bool, loc *time.Location) (time.Time, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return time.Time{}, nil
 	}
-	t, err := time.ParseInLocation("2006-01-02", s, time.Local)
+	day, err := time.Parse(time.DateOnly, s)
 	if err != nil {
 		return time.Time{}, err
 	}
 	if endOfDay {
-		t = t.Add(24*time.Hour - time.Nanosecond)
+		return report.CalendarDayStart(day.AddDate(0, 0, 1), loc).Add(-time.Nanosecond), nil
 	}
-	return t, nil
+	return report.CalendarDayStart(day, loc), nil
 }
 
 func reportLongHelp(kind report.Kind) string {

@@ -117,6 +117,8 @@ type Options struct {
 	Now             time.Time // reference "now" for blocks; zero = time.Now()
 	BlockHours      float64   // block length; <=0 = DefaultBlockHours
 	TopModels       int       // cap per-row model rows; <=0 = unlimited
+
+	CalendarLocation *time.Location // timezone for periodic buckets; nil uses event timezones
 }
 
 // Build aggregates the events into a Report according to opts.Kind.
@@ -172,7 +174,11 @@ func buildPeriodic(events []Event, opts Options) Report {
 	modelAgg := map[string]map[string]*Row{}
 
 	for _, e := range events {
-		key, label := periodKey(e.Time, opts.Kind, opts.WeekStartMonday)
+		t := e.Time
+		if opts.CalendarLocation != nil {
+			t = t.In(opts.CalendarLocation)
+		}
+		key, label := periodKey(t, opts.Kind, opts.WeekStartMonday)
 		row, ok := buckets[key]
 		if !ok {
 			row = &Row{Key: key, Label: label}
@@ -293,7 +299,8 @@ func periodKey(t time.Time, kind Kind, weekStartMonday bool) (string, string) {
 }
 
 func startOfWeek(t time.Time, monday bool) time.Time {
-	day := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, t.Location())
+	// Do calendar arithmetic on the local date even if local midnight was skipped.
+	day := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
 	wd := int(day.Weekday()) // Sunday=0
 	var back int
 	if monday {
