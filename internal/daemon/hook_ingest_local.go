@@ -24,13 +24,6 @@ func ingestParsedHookLocally(
 		return resp, nil
 	}
 
-	if strings.TrimSpace(dbPath) == "" {
-		resolved, resolveErr := telemetry.DefaultDBPath()
-		if resolveErr != nil {
-			return HookResponse{}, fmt.Errorf("resolve telemetry db path: %w", resolveErr)
-		}
-		dbPath = resolved
-	}
 	if strings.TrimSpace(spoolDir) == "" {
 		resolved, resolveErr := telemetry.DefaultSpoolDir()
 		if resolveErr != nil {
@@ -39,35 +32,43 @@ func ingestParsedHookLocally(
 		spoolDir = resolved
 	}
 
+	spool := telemetry.NewSpool(spoolDir)
+	if spoolOnly {
+		enqueued, err := telemetry.NewPipeline(nil, spool).EnqueueRequests(parsed.Requests)
+		if err != nil {
+			return HookResponse{}, fmt.Errorf("enqueue to telemetry spool: %w", err)
+		}
+		resp.Enqueued = enqueued
+		return resp, nil
+	}
+
+	if strings.TrimSpace(dbPath) == "" {
+		resolved, resolveErr := telemetry.DefaultDBPath()
+		if resolveErr != nil {
+			return HookResponse{}, fmt.Errorf("resolve telemetry db path: %w", resolveErr)
+		}
+		dbPath = resolved
+	}
 	store, err := telemetry.OpenStore(dbPath)
 	if err != nil {
 		return HookResponse{}, fmt.Errorf("open telemetry store: %w", err)
 	}
 	defer store.Close()
 
-	pipeline := telemetry.NewPipeline(store, telemetry.NewSpool(spoolDir))
-	if spoolOnly {
-		enqueued, enqueueErr := pipeline.EnqueueRequests(parsed.Requests)
-		if enqueueErr != nil {
-			return HookResponse{}, fmt.Errorf("enqueue to telemetry spool: %w", enqueueErr)
-		}
-		resp.Enqueued = enqueued
-		return resp, nil
-	}
+	pipeline := telemetry.NewPipeline(store, spool)
 
 	retries := make([]telemetry.IngestRequest, 0, len(parsed.Requests))
 	var firstIngestErr error
-	for _, req := range parsed.Requests {
+	for i, outcome := range store.IngestBatch(ctx, parsed.Requests) {
 		resp.Processed++
-		result, ingestErr := store.Ingest(ctx, req)
-		if ingestErr != nil {
+		if outcome.Err != nil {
 			if firstIngestErr == nil {
-				firstIngestErr = ingestErr
+				firstIngestErr = outcome.Err
 			}
-			retries = append(retries, req)
+			retries = append(retries, parsed.Requests[i])
 			continue
 		}
-		if result.Deduped {
+		if outcome.Result.Deduped {
 			resp.Deduped++
 		} else {
 			resp.Ingested++

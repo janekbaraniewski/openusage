@@ -17,7 +17,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/janekbaraniewski/openusage/internal/config"
 	"github.com/janekbaraniewski/openusage/internal/core"
 	"github.com/janekbaraniewski/openusage/internal/exporter"
 	"github.com/janekbaraniewski/openusage/internal/providers"
@@ -325,6 +324,9 @@ func (s *Service) ingestBatch(ctx context.Context, reqs []telemetry.IngestReques
 		}
 		if outcome.Result.Deduped {
 			tally.deduped++
+			if outcome.Result.Updated {
+				tally.updated++
+			}
 		} else {
 			tally.ingested++
 		}
@@ -335,7 +337,7 @@ func (s *Service) ingestBatch(ctx context.Context, reqs []telemetry.IngestReques
 // retentionDays is the configured hot window, defaulting to 30 days when the
 // config is unreadable or unset (matching pruneOldData).
 func (s *Service) retentionDays() int {
-	cfg, err := config.Load()
+	cfg, err := s.accountsCache().currentConfig()
 	if err != nil || cfg.Data.RetentionDays <= 0 {
 		return 30
 	}
@@ -349,12 +351,16 @@ func (s *Service) flushBacklog(ctx context.Context, retryReqs []telemetry.Ingest
 	s.spoolMu.Lock()
 	if len(retryReqs) > 0 {
 		n, err := s.pipeline.EnqueueRequests(retryReqs)
+		enqueued = n
 		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("retry enqueue: %v", err))
-		} else {
-			enqueued = n
 		}
 	}
+	if limit == 0 {
+		s.spoolMu.Unlock()
+		return telemetry.FlushResult{}, enqueued, warnings
+	}
+
 	flush, flushWarnings := FlushInBatches(ctx, s.pipeline, limit)
 	s.spoolMu.Unlock()
 
@@ -500,6 +506,7 @@ func FlushInBatches(ctx context.Context, pipeline *telemetry.Pipeline, maxTotal 
 		batch, err := pipeline.Flush(ctx, batchLimit)
 		accum.Processed += batch.Processed
 		accum.Ingested += batch.Ingested
+		accum.Updated += batch.Updated
 		accum.Deduped += batch.Deduped
 		accum.Failed += batch.Failed
 
