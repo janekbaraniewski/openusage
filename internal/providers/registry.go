@@ -26,6 +26,7 @@ import (
 	"github.com/janekbaraniewski/openusage/internal/providers/kilocode"
 	"github.com/janekbaraniewski/openusage/internal/providers/kimi_cli"
 	"github.com/janekbaraniewski/openusage/internal/providers/kiro"
+	"github.com/janekbaraniewski/openusage/internal/providers/martllm"
 	"github.com/janekbaraniewski/openusage/internal/providers/mistral"
 	"github.com/janekbaraniewski/openusage/internal/providers/moonshot"
 	"github.com/janekbaraniewski/openusage/internal/providers/muse_code"
@@ -56,6 +57,7 @@ func AllProviders() []core.UsageProvider {
 		groq.New(),
 		mistral.New(),
 		moonshot.New(),
+		martllm.New(),
 		deepseek.New(),
 		xai.New(),
 		zai.New(),

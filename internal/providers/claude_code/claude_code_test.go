@@ -134,7 +134,7 @@ func TestEstimateCost_Opus(t *testing.T) {
 		CacheCreationInputTokens: 200000,  // 200K cache create
 	}
 	cost := estimateCost("claude-opus-4-6", u)
-	expected := 27.0
+	expected := 9.0
 	if math.Abs(cost-expected) > 0.01 {
 		t.Errorf("estimateCost opus = %.4f, want %.4f", cost, expected)
 	}
@@ -199,7 +199,7 @@ func TestEstimateCost_ResolverErrorFallsBackToLocalMap(t *testing.T) {
 		model string
 		want  float64
 	}{
-		{"claude-opus-4-6", 27.0},
+		{"claude-opus-4-6", 9.0},
 		{"claude-sonnet-4-5-20250929", 4.5},
 		{"claude-haiku-3-5-20241022", 4.8},
 	}
@@ -812,5 +812,12 @@ func TestReadConversationJSONL_ExtractsLanguageAndCodeStatsMetrics(t *testing.T)
 	}
 	if m := snap.Metrics["tool_calls_total"]; m.Used == nil || *m.Used != 3 {
 		t.Fatalf("expected tool_calls_total=3, got %+v", m)
+	}
+}
+
+func TestEstimateCostOfflineCurrentOpus(t *testing.T) {
+	u := &jsonlUsage{InputTokens: 151, OutputTokens: 35, CacheCreationInputTokens: 1000, CacheReadInputTokens: 13000}
+	if got := estimateCostOffline("claude-opus-5-5", u); got < 0.008903999 || got > 0.008904001 {
+		t.Fatalf("cost = %.9f, want 0.008904", got)
 	}
 }

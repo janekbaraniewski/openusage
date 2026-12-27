@@ -164,25 +164,20 @@ func (p *Provider) Collect(ctx context.Context, opts shared.TelemetryCollectOpti
 			if statErr != nil {
 				dbInfo = nil
 			}
-			res, err := collectTelemetryFromSQLiteSince(ctx, dbPath, p.sqliteWatermarkSince(cacheKey, dbInfo))
+			since, sinceV2 := p.sqliteWatermarkSince(cacheKey, dbInfo)
+			res, err := collectTelemetryFromSQLiteSince(ctx, dbPath, since, sinceV2)
 			if err != nil {
 				return out, fmt.Errorf("collect opencode sqlite telemetry: %w", err)
 			}
 			p.storeSQLiteWatermark(cacheKey, dbInfo, res)
 			appendDedupTelemetryEvents(&out, res.Events, seenMessage, seenTools, accountID)
 
-			fingerprintAfter, err := opencodeSQLiteFingerprint(dbPath)
-			if err != nil {
-				return out, fmt.Errorf("fingerprint collected opencode sqlite telemetry: %w", err)
-			}
-			if fingerprintAfter != "" {
-				p.telemetryCacheMu.Lock()
-				if p.telemetryDBFingerprints == nil {
-					p.telemetryDBFingerprints = make(map[string]string)
-				}
-				p.telemetryDBFingerprints[cacheKey] = fingerprintAfter
-				p.telemetryCacheMu.Unlock()
-			}
+			// Cache the fingerprint from before the transaction. A writer may
+			// commit after the transaction snapshot, so a newer fingerprint
+			// must trigger another pass.
+			p.telemetryCacheMu.Lock()
+			p.telemetryDBFingerprints[cacheKey] = fingerprint
+			p.telemetryCacheMu.Unlock()
 		}
 	}
 

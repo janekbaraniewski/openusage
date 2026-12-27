@@ -30,7 +30,10 @@ func (s *Service) computeReadModel(
 }
 
 func shouldRefreshCachedReadModel(cachedAt time.Time, cachedVersion, currentVersion uint64, now time.Time) bool {
-	return currentVersion > cachedVersion && now.Sub(cachedAt) > 2*time.Second
+	year, day := now.Year(), now.YearDay()
+	last := cachedAt.In(now.Location())
+	dateChanged := last.Year() != year || last.YearDay() != day
+	return dateChanged || (currentVersion > cachedVersion && now.Sub(cachedAt) > 2*time.Second)
 }
 
 func (s *Service) refreshReadModelCacheAsync(
@@ -81,9 +84,9 @@ func (s *Service) runReadModelCacheLoop(ctx context.Context) {
 	interval := readModelCacheInterval(s.cfg.PollInterval)
 
 	s.infof("read_model_cache_loop_start", "interval=%s", interval)
-	s.markDataIngested() // ensure first boot always computes
 	s.refreshReadModelCacheFromConfig(ctx)
 
+	lastDay := core.LocalMidnight()
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -92,10 +95,11 @@ func (s *Service) runReadModelCacheLoop(ctx context.Context) {
 			s.infof("read_model_cache_loop_stop", "reason=context_done")
 			return
 		case <-ticker.C:
-			if !s.dataIngested.Swap(false) {
-				continue // no new data ingested since last refresh
+			today := core.LocalMidnight()
+			if s.dataIngested.Swap(false) || !today.Equal(lastDay) {
+				lastDay = today
+				s.refreshReadModelCacheFromConfig(ctx)
 			}
-			s.refreshReadModelCacheFromConfig(ctx)
 		}
 	}
 }

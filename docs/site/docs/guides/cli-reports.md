@@ -55,7 +55,7 @@ openusage daily --provider claude_code --offline   # local-only, no network
   - `calculate` (default) recomputes from tokens at current rates,
   - `display` trusts the cost recorded in the logs,
   - `auto` uses the logged cost when present and recomputes otherwise.
-- `--offline` skips network pricing lookups and uses embedded rates.
+- `--offline` skips network pricing lookups and uses embedded rates for known models. Claude Code uses family estimates for models missing from the bundled catalog.
 
 Costs are API-equivalent estimates derived from token counts, not subscription
 charges.
