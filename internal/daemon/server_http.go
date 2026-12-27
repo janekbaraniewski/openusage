@@ -65,10 +65,7 @@ func (s *Service) handleHook(w http.ResponseWriter, r *http.Request) {
 	}
 	warnings := append([]string(nil), parsed.Warnings...)
 	if len(retries) > 0 {
-		flush, queued, flushWarnings := s.flushBacklog(r.Context(), retries, 0)
-		if flush.Ingested+flush.Updated > 0 {
-			s.markDataIngested()
-		}
+		_, queued, flushWarnings := s.flushBacklog(r.Context(), retries, 0)
 		if queued < len(retries) {
 			writeJSONError(w, http.StatusServiceUnavailable, "could not persist all hook events")
 			return

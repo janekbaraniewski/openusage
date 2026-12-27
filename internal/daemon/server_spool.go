@@ -185,10 +185,7 @@ func (s *Service) processHookSpool(ctx context.Context, dir string) {
 		}
 		processed++
 		if len(retries) > 0 {
-			flush, queued, _ := s.flushBacklog(ctx, retries, 0)
-			if flush.Ingested+flush.Updated > 0 {
-				s.markDataIngested()
-			}
+			_, queued, _ := s.flushBacklog(ctx, retries, 0)
 			if queued < len(retries) {
 				continue
 			}
