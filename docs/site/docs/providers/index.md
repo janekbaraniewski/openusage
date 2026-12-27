@@ -151,6 +151,10 @@ These providers require an API key in an environment variable. Some return only 
     <strong>DeepSeek</strong>
     <span>Balance breakdown, rate limits (CNY)</span>
   </a>
+  <a href="./martllm/">
+    <strong>MartLLM</strong>
+    <span>Available, held, and total prepaid credit (USD)</span>
+  </a>
   <a href="./moonshot/">
     <strong>Moonshot</strong>
     <span>Balance breakdown, quotas, peak usage (USD or CNY)</span>

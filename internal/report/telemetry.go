@@ -19,11 +19,21 @@ func FromTelemetry(events []shared.TelemetryEvent, providerID string, cost CostF
 		if e.EventType != shared.TelemetryEventTypeMessageUsage {
 			continue
 		}
+		pid := providerID
+		if pid == "" {
+			pid = e.ProviderID
+		}
 		in := derefInt(e.InputTokens)
 		out0 := derefInt(e.OutputTokens)
 		cr := derefInt(e.CacheReadTokens)
 		cc := derefInt(e.CacheWriteTokens)
 		re := derefInt(e.ReasoningTokens)
+		// Codex usually includes cache reads in input and reasoning in output.
+		// Keep the buckets when the recorded total confirms they are disjoint.
+		if pid == "codex" && (e.TotalTokens == nil || derefInt(e.TotalTokens) != in+out0+cr+cc+re) {
+			in = max(0, in-cr)
+			out0 = max(0, out0-re)
+		}
 
 		c := 0.0
 		if e.CostUSD != nil {
@@ -36,10 +46,6 @@ func FromTelemetry(events []shared.TelemetryEvent, providerID string, cost CostF
 			continue
 		}
 
-		pid := providerID
-		if pid == "" {
-			pid = e.ProviderID
-		}
 		out = append(out, Event{
 			Time:        e.OccurredAt,
 			Provider:    pid,

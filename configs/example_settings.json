@@ -102,6 +102,11 @@
       "api_key_env": "DEEPSEEK_API_KEY"
     },
     {
+      "id": "martllm",
+      "provider": "martllm",
+      "api_key_env": "MARTLLM_API_KEY"
+    },
+    {
       "id": "moonshot-ai",
       "provider": "moonshot",
       "api_key_env": "MOONSHOT_API_KEY"

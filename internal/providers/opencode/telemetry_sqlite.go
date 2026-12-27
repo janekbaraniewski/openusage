@@ -64,7 +64,7 @@ func openOpenCodeSQLiteReadOnly(dbPath string) (*sql.DB, error) {
 
 // CollectTelemetryFromSQLite parses OpenCode SQLite data (message + part tables).
 func CollectTelemetryFromSQLite(ctx context.Context, dbPath string) ([]shared.TelemetryEvent, error) {
-	res, err := collectTelemetryFromSQLiteSince(ctx, dbPath, nil)
+	res, err := collectTelemetryFromSQLiteSince(ctx, dbPath, nil, nil)
 	return res.Events, err
 }
 
@@ -86,38 +86,20 @@ func collectSQLiteEvents(
 		}
 	}
 
-	out, seenMessages, err := collectSQLiteMessageEvents(ctx, q, dbPath, partSummaryByMessage, hasPartTable, scope)
-	if err != nil {
+	var out []shared.TelemetryEvent
+	seenMessages := map[string]bool{}
+	if hasPartTable {
+		if err := appendSQLiteStepFinishEvents(ctx, q, dbPath, partSummaryByMessage, &out, seenMessages, scope); err != nil {
+			return out, err
+		}
+	}
+	if err := appendSQLiteMessageTableEvents(ctx, q, dbPath, partSummaryByMessage, &out, seenMessages, scope); err != nil {
 		return out, err
 	}
 	if !hasPartTable {
 		return out, nil
 	}
-
-	return collectSQLiteToolEvents(ctx, q, dbPath, partSummaryByMessage, seenMessages, out, scope)
-}
-
-func collectSQLiteMessageEvents(
-	ctx context.Context,
-	q sqliteQuerier,
-	dbPath string,
-	partSummaryByMessage map[string]partSummary,
-	hasPartTable bool,
-	scope *messageScope,
-) ([]shared.TelemetryEvent, map[string]bool, error) {
-	var out []shared.TelemetryEvent
-	seenMessages := map[string]bool{}
-
-	if hasPartTable {
-		if err := appendSQLiteStepFinishEvents(ctx, q, dbPath, partSummaryByMessage, &out, seenMessages, scope); err != nil {
-			return out, seenMessages, err
-		}
-	}
-	if err := appendSQLiteMessageTableEvents(ctx, q, dbPath, partSummaryByMessage, &out, seenMessages, scope); err != nil {
-		return out, seenMessages, err
-	}
-
-	return out, seenMessages, nil
+	return collectSQLiteToolEvents(ctx, q, dbPath, out, scope)
 }
 
 func appendSQLiteStepFinishEvents(
@@ -323,6 +305,7 @@ func appendSQLiteMessageTableEvents(
 
 		*out = append(*out, buildSQLiteMessageTableEvent(
 			dbPath,
+			"message",
 			messageIDRaw,
 			sessionIDRaw,
 			timeCreated,
@@ -343,7 +326,7 @@ func appendSQLiteMessageTableEvents(
 }
 
 func buildSQLiteMessageTableEvent(
-	dbPath, messageIDRaw, sessionIDRaw string,
+	dbPath, table, messageIDRaw, sessionIDRaw string,
 	timeCreated, timeUpdated, completedAt, createdAt int64,
 	sessionDir string,
 	payload map[string]any,
@@ -389,7 +372,7 @@ func buildSQLiteMessageTableEvent(
 			Requests:         core.Int64Ptr(1),
 		},
 		Status:  finishStatus(shared.FirstPathString(payload, []string{"finish"})),
-		Payload: sqliteMessagePayload(dbPath, messageIDRaw, sessionIDRaw, timeCreated, timeUpdated, payload, providerID, modelRaw, summary),
+		Payload: sqliteMessagePayload(dbPath, table, messageIDRaw, sessionIDRaw, timeCreated, timeUpdated, payload, providerID, modelRaw, summary),
 	}
 }
 
@@ -406,7 +389,7 @@ func finishStatus(finish string) shared.TelemetryStatus {
 }
 
 func sqliteMessagePayload(
-	dbPath, messageIDRaw, sessionIDRaw string,
+	dbPath, table, messageIDRaw, sessionIDRaw string,
 	timeCreated, timeUpdated int64,
 	payload map[string]any,
 	providerID, modelRaw string,
@@ -415,7 +398,7 @@ func sqliteMessagePayload(
 	return map[string]any{
 		"source": map[string]any{
 			"db_path": dbPath,
-			"table":   "message",
+			"table":   table,
 		},
 		"db": map[string]any{
 			"message_id":   strings.TrimSpace(messageIDRaw),
@@ -436,18 +419,7 @@ func sqliteMessagePayload(
 	}
 }
 
-func collectSQLiteToolEvents(
-	ctx context.Context,
-	q sqliteQuerier,
-	dbPath string,
-	partSummaryByMessage map[string]partSummary,
-	seenMessages map[string]bool,
-	out []shared.TelemetryEvent,
-	scope *messageScope,
-) ([]shared.TelemetryEvent, error) {
-	_ = partSummaryByMessage
-	_ = seenMessages
-
+func collectSQLiteToolEvents(ctx context.Context, q sqliteQuerier, dbPath string, out []shared.TelemetryEvent, scope *messageScope) ([]shared.TelemetryEvent, error) {
 	scopeSQL, scopeArgs := scope.filter("p.message_id")
 	rows, err := q.QueryContext(ctx, `
 		SELECT p.id, p.message_id, p.session_id, p.time_created, p.time_updated, p.data, COALESCE(m.data, '{}'), COALESCE(s.directory, '')
@@ -499,6 +471,7 @@ func collectSQLiteToolEvents(
 
 		out = append(out, buildSQLiteToolEvent(
 			dbPath,
+			"part",
 			partID,
 			messageIDDB,
 			sessionIDDB,
@@ -519,7 +492,7 @@ func collectSQLiteToolEvents(
 }
 
 func buildSQLiteToolEvent(
-	dbPath, partID, messageIDDB, sessionIDDB string,
+	dbPath, table, partID, messageIDDB, sessionIDDB string,
 	timeCreated, timeUpdated int64,
 	sessionDir string,
 	partPayload, messagePayload map[string]any,
@@ -569,7 +542,7 @@ func buildSQLiteToolEvent(
 		Payload: map[string]any{
 			"source": map[string]any{
 				"db_path": dbPath,
-				"table":   "part",
+				"table":   table,
 			},
 			"db": map[string]any{
 				"part_id":      strings.TrimSpace(partID),

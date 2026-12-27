@@ -36,6 +36,7 @@ type Provider struct {
 	telemetryCacheMu             sync.Mutex
 	telemetryCache               map[string]*telemetryCacheEntry
 	telemetryBaselineInitialized bool
+	telemetryCheckpoints         shared.TelemetryFileCheckpoints
 	creditHistoryMu              sync.Mutex
 	creditHistory                map[string][]creditUsageObservation
 	// sessionFileCache holds parsed session-file aggregates per sessions

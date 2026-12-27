@@ -90,7 +90,7 @@ func fullRead(t *testing.T, path string) map[string]shared.TelemetryEvent {
 
 func readSince(t *testing.T, path string, since int64) opencodeSQLiteReadResult {
 	t.Helper()
-	res, err := collectTelemetryFromSQLiteSince(context.Background(), path, &since)
+	res, err := collectTelemetryFromSQLiteSince(context.Background(), path, &since, nil)
 	if err != nil {
 		t.Fatalf("incremental read: %v", err)
 	}
@@ -145,7 +145,7 @@ func TestCollectSQLiteIncremental_NewRows(t *testing.T) {
 		insertTool("part-1-tool", "msg-1", "call-1", incBase),
 	)
 
-	first, err := collectTelemetryFromSQLiteSince(context.Background(), path, nil)
+	first, err := collectTelemetryFromSQLiteSince(context.Background(), path, nil, nil)
 	if err != nil {
 		t.Fatalf("first read: %v", err)
 	}
@@ -216,7 +216,7 @@ func TestCollectSQLiteIncremental_UpdatedPart(t *testing.T) {
 		insertStepFinish("part-old", "msg-old", incBase-incStep, 31),
 	)
 
-	first, err := collectTelemetryFromSQLiteSince(context.Background(), path, nil)
+	first, err := collectTelemetryFromSQLiteSince(context.Background(), path, nil, nil)
 	if err != nil {
 		t.Fatalf("first read: %v", err)
 	}
@@ -282,7 +282,7 @@ func TestCollectSQLiteIncremental_FallsBackWhenRowsRemoved(t *testing.T) {
 		insertMessage("msg-1", incBase, 10),
 		insertMessage("msg-2", incBase+incStep, 20),
 	)
-	first, err := collectTelemetryFromSQLiteSince(context.Background(), path, nil)
+	first, err := collectTelemetryFromSQLiteSince(context.Background(), path, nil, nil)
 	if err != nil {
 		t.Fatalf("first read: %v", err)
 	}
@@ -327,11 +327,11 @@ func TestCollectSQLiteIncremental_NoWatermarkWithoutTimeUpdated(t *testing.T) {
 	}
 	p := New()
 	p.storeSQLiteWatermark("k", info, opencodeSQLiteReadResult{HasWatermark: true, Watermark: incBase})
-	if p.sqliteWatermarkSince("k", info) == nil {
+	if since, _ := p.sqliteWatermarkSince("k", info); since == nil {
 		t.Fatal("stored watermark not returned")
 	}
 	p.storeSQLiteWatermark("k", info, opencodeSQLiteReadResult{HasWatermark: false})
-	if p.sqliteWatermarkSince("k", info) != nil {
+	if since, _ := p.sqliteWatermarkSince("k", info); since != nil {
 		t.Fatal("watermark kept for a schema without time_updated")
 	}
 }
