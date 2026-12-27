@@ -81,6 +81,7 @@ const sidebars: SidebarsConfig = {
             'providers/groq',
             'providers/mistral',
             'providers/deepseek',
+            'providers/martllm',
             'providers/moonshot',
             'providers/perplexity',
             'providers/xai',

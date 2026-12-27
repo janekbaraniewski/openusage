@@ -19,8 +19,10 @@ const ingestBatchSize = 500
 // transaction. Prepared statements are bound to the transaction and released
 // by close (or implicitly when the transaction ends).
 type ingestExec struct {
-	tx    *sql.Tx
-	stmts map[string]*sql.Stmt
+	tx        *sql.Tx
+	stmts     map[string]*sql.Stmt
+	batch     bool
+	savepoint bool
 }
 
 func newIngestExec(tx *sql.Tx) *ingestExec {
@@ -45,6 +47,19 @@ func (e *ingestExec) exec(ctx context.Context, query string, args ...any) (sql.R
 		return nil, err
 	}
 	return st.ExecContext(ctx, args...)
+}
+
+// write opens a per-event savepoint only when a batch event actually needs
+// to modify the database. Deduplication often ends after the lookup.
+func (e *ingestExec) write(ctx context.Context, query string, args ...any) error {
+	if e.batch && !e.savepoint {
+		if _, err := e.exec(ctx, `SAVEPOINT ingest_event`); err != nil {
+			return err
+		}
+		e.savepoint = true
+	}
+	_, err := e.exec(ctx, query, args...)
+	return err
 }
 
 func (e *ingestExec) queryRow(ctx context.Context, query string, args ...any) (*sql.Row, error) {
@@ -109,27 +124,24 @@ func (s *Store) ingestChunk(ctx context.Context, reqs []IngestRequest, out []Ing
 	ex := newIngestExec(tx)
 	defer ex.close()
 
+	ex.batch = true
 	for i, req := range reqs {
-		if _, err := ex.exec(ctx, `SAVEPOINT ingest_event`); err != nil {
-			failAll(fmt.Errorf("telemetry: savepoint: %w", err))
-			return
-		}
 		res, ingestErr := s.ingestInTx(ctx, ex, req)
+		out[i] = IngestOutcome{Result: res, Err: ingestErr}
+		if !ex.savepoint {
+			continue
+		}
 		if ingestErr != nil {
 			if _, err := ex.exec(ctx, `ROLLBACK TO ingest_event`); err != nil {
-				// SQLite aborted the whole transaction (I/O error, cancelled
-				// context, ...). Nothing in this chunk will commit.
 				failAll(fmt.Errorf("telemetry: rollback event: %w (event error: %v)", err, ingestErr))
 				return
 			}
-			out[i] = IngestOutcome{Err: ingestErr}
-		} else {
-			out[i] = IngestOutcome{Result: res}
 		}
 		if _, err := ex.exec(ctx, `RELEASE ingest_event`); err != nil {
 			failAll(fmt.Errorf("telemetry: release savepoint: %w", err))
 			return
 		}
+		ex.savepoint = false
 	}
 	if err := tx.Commit(); err != nil {
 		failAll(fmt.Errorf("telemetry: commit batch tx: %w", err))

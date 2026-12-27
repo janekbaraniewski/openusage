@@ -163,6 +163,7 @@ var providerIcons = map[GlyphTier]map[string]string{
 		"alibaba_cloud": "[qwen]",
 		"zai":           "[zai]",
 		"moonshot":      "[kimi]",
+		"martllm":       "[mart]",
 		"amp":           "[amp]",
 		"goose":         "[goose]",
 		"hermes":        "[hermes]",

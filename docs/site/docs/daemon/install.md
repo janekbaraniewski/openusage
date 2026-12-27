@@ -1,6 +1,6 @@
 ---
 title: Install the daemon
-description: Install, uninstall, and check the OpenUsage telemetry daemon on macOS launchd and Linux systemd-user.
+description: Install, uninstall, and check the OpenUsage telemetry daemon on macOS, Linux, and Windows.
 ---
 
 # Install the daemon
@@ -13,7 +13,7 @@ The daemon links `mattn/go-sqlite3`, which requires CGO. Use the official releas
 
 ## Prerequisites
 
-- macOS (launchd) or Linux with `systemd --user`
+- macOS (launchd), Linux with `systemd --user`, or Windows with Task Scheduler
 - A persistent install of `openusage` on `$PATH` (e.g. `/usr/local/bin/openusage`)
 - Write access to `~/Library/LaunchAgents/` (macOS) or `~/.config/systemd/user/` (Linux)
 
@@ -27,6 +27,7 @@ What it does:
 
 - **macOS** — writes `~/Library/LaunchAgents/com.openusage.telemetryd.plist` with `KeepAlive=true` and `RunAtLoad=true`, then bootstraps and kickstarts it via the modern `launchctl bootstrap` / `launchctl kickstart` API. The plist also marks the helper as a background job (`ProcessType=Background`, `LowPriorityIO=true`, `Nice=10`), so macOS runs it on efficiency cores and throttles its disk I/O. The statusline and tmux renders cache their output, so the lower priority does not slow down what you see.
 - **Linux** — writes `~/.config/systemd/user/openusage-telemetry.service` (`Type=simple`, `Restart=always`, `RestartSec=2`), runs `systemctl --user daemon-reload`, and `systemctl --user enable --now openusage-telemetry.service`.
+- **Windows** — registers the `OpenUsage Telemetry Daemon` task for the current user. It starts immediately and at sign-in without opening a console window. Rerun `openusage telemetry daemon install` to update an existing task.
 
 After install the daemon is running and will restart automatically on logout/login or reboot (provided your platform's user services are active).
 
