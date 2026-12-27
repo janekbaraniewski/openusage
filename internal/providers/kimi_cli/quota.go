@@ -17,6 +17,7 @@ import (
 const (
 	defaultUsageAPIBaseURL = "https://api.kimi.com/coding/v1"
 	quotaCacheTTL          = time.Minute
+	quotaStaleTTL          = 10 * time.Minute
 )
 
 // PathHintCredentialsPathKey overrides the Kimi Code OAuth credentials file.
@@ -63,6 +64,7 @@ type quotaCacheEntry struct {
 	credentialsMtime time.Time
 	baseURL          string
 	fetchedAt        time.Time
+	usageAt          time.Time
 	usage            *kimiUsagesResponse
 	diagnosticKey    string
 	diagnostic       string
@@ -176,9 +178,9 @@ func (p *Provider) addQuota(ctx context.Context, acct core.AccountConfig, snap *
 	path := resolveCredentialsPath(acct)
 	baseURL := acct.Path(PathHintUsageAPIBaseKey, defaultUsageAPIBaseURL)
 	mtime := credentialMtime(path)
-	if cached, ok := p.cachedQuota(acct.ID); ok &&
-		cached.credentialsPath == path && cached.baseURL == baseURL &&
-		cached.credentialsMtime.Equal(mtime) && now.Sub(cached.fetchedAt) < quotaCacheTTL {
+	cached, ok := p.cachedQuota(acct.ID)
+	sameCredentials := ok && cached.credentialsPath == path && cached.baseURL == baseURL && cached.credentialsMtime.Equal(mtime)
+	if sameCredentials && now.Sub(cached.fetchedAt) < quotaCacheTTL {
 		if cached.usage != nil {
 			applyQuotaToSnapshot(snap, cached.usage, now)
 		}
@@ -224,15 +226,23 @@ func (p *Provider) addQuota(ctx context.Context, acct core.AccountConfig, snap *
 		fresh, readErr := readCredentials(path)
 		if readErr == nil && fresh.AccessToken != "" && fresh.AccessToken != creds.AccessToken &&
 			(fresh.ExpiresAt == 0 || now.Unix() < fresh.ExpiresAt) {
-			usage, _, err = fetchUsages(ctx, p.Client(), baseURL, fresh.AccessToken)
+			usage, status, err = fetchUsages(ctx, p.Client(), baseURL, fresh.AccessToken)
+			sameCredentials = false
 			entry.credentialsMtime = credentialMtime(path)
 		}
 	}
 	if err != nil {
-		diagnose("quota_error", err.Error())
+		if sameCredentials && cached.usage != nil && now.Sub(cached.usageAt) < quotaStaleTTL &&
+			(status == 0 || status == http.StatusTooManyRequests || status >= 500) {
+			entry.usage, entry.usageAt = cached.usage, cached.usageAt
+			applyQuotaToSnapshot(snap, entry.usage, now)
+			diagnose("quota_error", "showing cached quota after a temporary refresh failure")
+		} else {
+			diagnose("quota_error", err.Error())
+		}
 		return
 	}
-	entry.usage = usage
+	entry.usage, entry.usageAt = usage, now
 	applyQuotaToSnapshot(snap, usage, now)
 }
 

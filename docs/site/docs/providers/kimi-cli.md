@@ -9,6 +9,8 @@ keywords: [kimi cli usage tracker, kimi code cli token usage, track kimi cli spe
 
 The `kimi_cli` provider reads local session logs from [Kimi CLI](https://github.com/MoonshotAI/kimi-cli) and [Kimi Code CLI](https://github.com/MoonshotAI/kimi-code). It aggregates sessions and per-model input, output, cache-read, and cache-write tokens. Local session tracking works offline. When Kimi Code CLI credentials are available, it also reads subscription quota through a read-only API call. It is separate from the [Moonshot API provider](./moonshot.md).
 
+After a temporary quota API failure, OpenUsage can show the last quota for the same credentials for up to 10 minutes with a refresh diagnostic. Authorization failures clear the displayed quota.
+
 ## Detection and paths
 
 OpenUsage detects the `kimi` binary, a config file, or a sessions directory in either location:
