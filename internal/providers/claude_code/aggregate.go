@@ -172,21 +172,6 @@ func costForRecord(rec conversationRecord, mode CostMode, offline bool) float64 
 	return estimateCost(rec.model, rec.usage)
 }
 
-// estimateCostOffline computes a turn cost using only the embedded Anthropic
-// family rates, with no network lookup. It is used for the statusline (which
-// must respond instantly) and for --offline report runs.
-func estimateCostOffline(model string, u *jsonlUsage) float64 {
-	if u == nil {
-		return 0
-	}
-	p := findPricing(model)
-	cost := float64(u.InputTokens) * p.InputPerMillion / 1_000_000
-	cost += float64(u.OutputTokens) * p.OutputPerMillion / 1_000_000
-	cost += float64(u.CacheReadInputTokens) * p.CacheReadPerMillion / 1_000_000
-	cost += float64(u.CacheCreationInputTokens) * p.CacheCreatePerMillion / 1_000_000
-	return cost
-}
-
 // conversationProjectLabel derives a stable, sanitized project label from the
 // recorded working directory, falling back to the JSONL file's parent dir.
 func conversationProjectLabel(cwd, sourcePath string) string {

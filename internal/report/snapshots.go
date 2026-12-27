@@ -104,8 +104,8 @@ func seriesByDate(points []core.TimePoint) map[string]float64 {
 }
 
 func parseSeriesDate(s string) time.Time {
-	if t, err := time.ParseInLocation("2006-01-02", s, time.Local); err == nil {
-		return t
+	if day, err := time.Parse(time.DateOnly, s); err == nil {
+		return CalendarDayStart(day, time.Local)
 	}
 	if t, err := time.Parse(time.RFC3339, s); err == nil {
 		return t

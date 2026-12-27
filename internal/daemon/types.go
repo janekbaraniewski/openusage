@@ -173,6 +173,7 @@ type ingestTally struct {
 	processed int
 	ingested  int
 	deduped   int
+	updated   int
 	failed    int
 }
 

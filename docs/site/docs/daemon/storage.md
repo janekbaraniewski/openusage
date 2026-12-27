@@ -7,6 +7,8 @@ description: SQLite schema, deduplication strategy, provider links, spool, and r
 
 The daemon persists everything to a single SQLite database with WAL enabled. This page covers the schema, how events are deduplicated, how unreachable hooks are buffered, and how to tune retention.
 
+Codex and Claude Code history is imported in short batches, starting with the most recently modified sessions. The daemon checkpoints fully read files after their events reach SQLite or the persistent spool. Later daemon starts can resume the import and skip files already accounted for.
+
 ## Database file
 
 ```

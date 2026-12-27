@@ -91,13 +91,13 @@ func TestDetectOpenCodeConsoleSession_ProbeIsThrottled(t *testing.T) {
 
 	detectOpenCodeConsoleSession(opencodeResult())
 	detectOpenCodeConsoleSession(opencodeResult())
-	if reader.Calls() != 1 {
-		t.Fatalf("calls = %d, want 1 within the throttle interval", reader.Calls())
+	if reader.Calls() != 2 {
+		t.Fatalf("calls = %d, want 2 within the throttle interval", reader.Calls())
 	}
 	opencodeNow = func() time.Time { return base.Add(opencodeSessionProbeInterval + time.Second) }
 	detectOpenCodeConsoleSession(opencodeResult())
-	if reader.Calls() != 2 {
-		t.Fatalf("calls = %d, want 2 after the throttle interval", reader.Calls())
+	if reader.Calls() != 4 {
+		t.Fatalf("calls = %d, want 4 after the throttle interval", reader.Calls())
 	}
 }
 

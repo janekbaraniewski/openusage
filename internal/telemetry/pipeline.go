@@ -16,6 +16,7 @@ type FlushResult struct {
 	Processed int
 	Ingested  int
 	Deduped   int
+	Updated   int
 	Failed    int
 }
 
@@ -77,6 +78,9 @@ func (p *Pipeline) Flush(ctx context.Context, limit int) (FlushResult, error) {
 		}
 		if outcome.Result.Deduped {
 			result.Deduped++
+			if outcome.Result.Updated {
+				result.Updated++
+			}
 		} else {
 			result.Ingested++
 		}

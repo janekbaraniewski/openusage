@@ -38,6 +38,7 @@ type Provider struct {
 	telemetryCacheMu        sync.Mutex
 	telemetryDBFingerprints map[string]string
 	telemetryDBWatermarks   map[string]opencodeSQLiteWatermark
+	telemetryCheckpoints    shared.TelemetryFileCheckpoints
 }
 
 func New() *Provider {
@@ -54,8 +55,8 @@ func New() *Provider {
 				APIKeyEnv:           "OPENCODE_API_KEY",
 				DefaultAccountID:    "opencode",
 				SupplementalTypes:   []core.ProviderAuthType{core.ProviderAuthTypeBrowserSession},
-				BrowserCookieDomain: ".opencode.ai",
-				BrowserCookieName:   "auth",
+				BrowserCookieDomain: ConsoleCookieDomain,
+				BrowserCookieName:   ConsoleCookieName,
 				BrowserConsoleURL:   "https://opencode.ai/auth",
 			},
 			Setup: core.ProviderSetupSpec{
