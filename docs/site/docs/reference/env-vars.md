@@ -24,6 +24,8 @@ OpenUsage reads two kinds of environment variables: **runtime overrides** (debug
 | `CLAUDE_SETTINGS_FILE` | Override the path to `~/.claude/settings.json`. Used by the `claude_code` provider and integration. |
 | `CODEX_CONFIG_DIR` | Override the path to `~/.codex/`. Used by the `codex` provider and integration. |
 | `CODEBUFF_DATA_DIR` | Additional channel root for the `codebuff` provider, appended to the default `manicode/`, `manicode-dev/`, and `manicode-staging/` channels under `~/.config/`. |
+| `OPENUSAGE_ROUTINE_LISTEN_ADDR` | Optional listen address for the [Claude Code Routine report receiver](../daemon/integrations.md#claude-code-routine-cloud-reports). Empty disables it. |
+| `OPENUSAGE_ROUTINE_TOKEN` | Bearer token required when the Routine report receiver is enabled. |
 
 ## API key environment variables
 

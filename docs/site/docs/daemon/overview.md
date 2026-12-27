@@ -75,7 +75,7 @@ The daemon slows down when there is nothing to do and when providers push back:
 
 ## Endpoints
 
-The daemon listens on a Unix domain socket (no TCP):
+The daemon listens on a Unix domain socket by default (no TCP). An optional Routine Cloud report listener is started only when explicitly configured; see [integration setup](./integrations.md#claude-code-routine-cloud-reports).
 
 | Method | Path | Purpose |
 |---|---|---|

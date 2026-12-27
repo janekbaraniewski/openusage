@@ -111,6 +111,14 @@ func RunServer(cfg Config) error {
 }
 
 func startService(ctx context.Context, cfg Config) (*Service, error) {
+	if strings.TrimSpace(cfg.RoutineListenAddr) != "" {
+		if strings.TrimSpace(cfg.RoutineToken) == "" {
+			return nil, fmt.Errorf("routine report listener requires OPENUSAGE_ROUTINE_TOKEN")
+		}
+		if strings.TrimSpace(cfg.RoutineAccountID) == "" {
+			return nil, fmt.Errorf("routine report listener requires a configured Claude Code account")
+		}
+	}
 	memLimit := applyDaemonMemoryLimit()
 	if strings.TrimSpace(cfg.DBPath) == "" {
 		defaultDBPath, err := telemetry.DefaultDBPath()
@@ -193,9 +201,23 @@ func startService(ctx context.Context, cfg Config) (*Service, error) {
 		memLimit>>20,
 	)
 
+	var routineListener net.Listener
+	if addr := strings.TrimSpace(cfg.RoutineListenAddr); addr != "" {
+		routineListener, err = net.Listen("tcp", addr)
+		if err != nil {
+			_ = store.Close()
+			return nil, fmt.Errorf("listen routine report endpoint: %w", err)
+		}
+	}
 	if err := svc.startSocketServer(ctx); err != nil {
+		if routineListener != nil {
+			_ = routineListener.Close()
+		}
 		_ = store.Close()
 		return nil, err
+	}
+	if routineListener != nil {
+		svc.serveRoutineReports(ctx, routineListener)
 	}
 
 	go telemetry.RunWALCheckpointLoop(ctx, store.DB(), cfg.DBPath, func(key, level, msg string) {
@@ -430,6 +452,25 @@ func (s *Service) startSocketServer(ctx context.Context) error {
 	}()
 
 	return nil
+}
+
+func (s *Service) serveRoutineReports(ctx context.Context, listener net.Listener) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/routines/claude-code/report", s.handleRoutineReport)
+	server := &http.Server{Handler: mux, ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second}
+	s.infof("routine_report_listening", "addr=%s", listener.Addr())
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = server.Shutdown(shutdownCtx)
+		_ = listener.Close()
+	}()
+	go func() {
+		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			s.warnf("routine_report_server_error", "error=%v", err)
+		}
+	}()
 }
 
 // InstanceLockPath is the flock file that makes the daemon a single instance
