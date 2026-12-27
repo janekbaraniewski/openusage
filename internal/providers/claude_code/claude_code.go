@@ -41,6 +41,7 @@ type Provider struct {
 	telemetryCacheMu             sync.Mutex
 	telemetryCache               map[string]*telemetryCacheEntry // keyed by file path
 	telemetryBaselineInitialized bool
+	telemetryCheckpoints         shared.TelemetryFileCheckpoints
 }
 
 // jsonlCacheEntry caches parsed conversation records for a single JSONL file.
@@ -318,16 +319,30 @@ func estimateCost(model string, u *jsonlUsage) float64 {
 	// the base rate.
 	ctxLen := u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens
 	if p, err := priceLookup(ctx, model, ctxLen); err == nil && p != nil {
-		return pricing.Estimate(p, ctxLen, pricing.Usage{
-			InputTokens:      u.InputTokens,
-			OutputTokens:     u.OutputTokens,
-			CacheReadTokens:  u.CacheReadInputTokens,
-			CacheWriteTokens: u.CacheCreationInputTokens,
-			ReasoningTokens:  u.ReasoningTokens,
-		})
+		return pricing.Estimate(p, ctxLen, claudePricingUsage(u))
 	}
-	// Fallback: dynamic pricing unavailable, use the hardcoded Anthropic
-	// family rates so the cost number stays useful when offline.
+	return estimateCostOffline(model, u)
+}
+
+func claudePricingUsage(u *jsonlUsage) pricing.Usage {
+	return pricing.Usage{
+		InputTokens:      u.InputTokens,
+		OutputTokens:     u.OutputTokens,
+		CacheReadTokens:  u.CacheReadInputTokens,
+		CacheWriteTokens: u.CacheCreationInputTokens,
+		ReasoningTokens:  u.ReasoningTokens,
+	}
+}
+
+func estimateCostOffline(model string, u *jsonlUsage) float64 {
+	if u == nil {
+		return 0
+	}
+	if p, ok := pricing.LookupOffline(model); ok {
+		ctxLen := u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens
+		return pricing.Estimate(&p, ctxLen, claudePricingUsage(u))
+	}
+	// Keep family estimates for models outside the bundled catalog.
 	p := findPricing(model)
 	cost := float64(u.InputTokens) * p.InputPerMillion / 1_000_000
 	cost += float64(u.OutputTokens) * p.OutputPerMillion / 1_000_000

@@ -152,7 +152,13 @@ func walkSessionLines(path string, byteOffset int64, endOffset int64, startLine 
 	nextOffset := byteOffset
 	lineNumber := startLine
 	for {
-		line, readErr := reader.ReadBytes('\n')
+		line, readErr := reader.ReadSlice('\n')
+		if readErr == bufio.ErrBufferFull {
+			prefix := bytes.Clone(line)
+			var tail []byte
+			tail, readErr = reader.ReadBytes('\n')
+			line = append(prefix, tail...)
+		}
 		if len(line) > maxScannerBufferSize {
 			// An oversized record still being written is left for the next
 			// cycle, so the resume offset never lands mid-line.
@@ -209,11 +215,12 @@ func walkSessionLines(path string, byteOffset int64, endOffset int64, startLine 
 }
 
 func decodeSessionLine(line []byte, lineNumber int) (sessionLine, bool) {
-	if !bytes.Contains(line, []byte(`"type":"event_msg"`)) &&
-		!bytes.Contains(line, []byte(`"type":"turn_context"`)) &&
-		!bytes.Contains(line, []byte(`"type":"session_meta"`)) &&
-		!bytes.Contains(line, []byte(`"type":"response_item"`)) {
-		return sessionLine{}, false
+	if recordType, _, ok := sessionLineKind(line); ok {
+		switch string(recordType) {
+		case "event_msg", "turn_context", "session_meta", "response_item":
+		default:
+			return sessionLine{}, false
+		}
 	}
 
 	var event sessionEvent

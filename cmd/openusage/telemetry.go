@@ -189,6 +189,9 @@ func newTelemetryDaemonCommand() *cobra.Command {
 		// so restarts and duplicate launches can be diagnosed from the log.
 		stderrLog := log.New(os.Stderr, "", log.LstdFlags)
 		stderrLog.Printf("daemon start version=%s pid=%d", displayDaemonVersion(), os.Getpid())
+		if verbose {
+			log.SetOutput(os.Stderr)
+		}
 
 		cfgFile, loadErr := config.Load()
 		if loadErr != nil {

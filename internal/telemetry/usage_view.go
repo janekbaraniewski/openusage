@@ -319,20 +319,19 @@ func loadUsageViewForProviderWithSources(ctx context.Context, db *sql.DB, cacheN
 		if scoped == nil {
 			scoped = &telemetryUsageAgg{}
 		}
+		result := *scoped
+		result.Scope = "account"
+		result.AccountID = accountID
 		// If account-scoped query found events, use it.
 		if scoped.EventCount > 0 {
-			scoped.Scope = "account"
-			scoped.AccountID = accountID
-			return scoped, nil
+			return &result, nil
 		}
 		// No account-scoped events. Only fall through to the provider-scoped
 		// query when this account is the sole account for its provider —
 		// otherwise the provider-wide aggregate would include a sibling
 		// account's usage and misattribute it to this one.
 		if !allowProviderFallback {
-			scoped.Scope = "account"
-			scoped.AccountID = accountID
-			return scoped, nil
+			return &result, nil
 		}
 	}
 
@@ -348,38 +347,16 @@ func loadUsageViewForProviderWithSources(ctx context.Context, db *sql.DB, cacheN
 	if fallback == nil {
 		fallback = &telemetryUsageAgg{}
 	}
-	fallback.Scope = "provider"
-	return fallback, nil
+	result := *fallback
+	result.Scope = "provider"
+	return &result, nil
 }
 
 func loadUsageViewForFilter(ctx context.Context, db *sql.DB, cacheNamespace usageViewCacheNamespace, filter usageFilter) (*telemetryUsageAgg, error) {
 	filterStart := time.Now()
 
-	cached, maxRowID, count, hit, cacheErr := loadUsageViewCached(ctx, db, cacheNamespace, filter)
-	if cacheErr != nil {
-		return nil, cacheErr
-	}
-	if hit {
-		core.Tracef("[usage_view_perf] loadUsageViewForFilter CACHE HIT: %dms (providers=%v)", time.Since(filterStart).Milliseconds(), filter.ProviderIDs)
-		return cached, nil
-	}
 	if cacheNamespace != "" {
-		incremental, handled, incrementalErr := refreshIncrementalUsageView(ctx, db, cacheNamespace, filter, maxRowID, count)
-		if incrementalErr != nil {
-			return nil, incrementalErr
-		}
-		if handled {
-			core.Tracef("[usage_view_perf] loadUsageViewForFilter INCREMENTAL: %dms (providers=%v)", time.Since(filterStart).Milliseconds(), filter.ProviderIDs)
-			return incremental, nil
-		}
-
-		state, built, buildErr := buildIncrementalUsageState(ctx, db, filter)
-		if buildErr != nil {
-			return nil, buildErr
-		}
-		storeIncrementalUsageViewCache(cacheNamespace, filter, state, built, maxRowID, count)
-		core.Tracef("[usage_view_perf] loadUsageViewForFilter COLD INCREMENTAL BUILD: %dms (events=%d, providers=%v)", time.Since(filterStart).Milliseconds(), built.EventCount, filter.ProviderIDs)
-		return built, nil
+		return loadIncrementalUsageView(ctx, db, cacheNamespace, filter)
 	}
 
 	agg := newTelemetryUsageAgg()
@@ -406,13 +383,11 @@ func loadUsageViewForFilter(ctx context.Context, db *sql.DB, cacheNamespace usag
 	core.Tracef("[usage_view_perf] countQuery: %dms (events=%d, providers=%v, since=%s)",
 		time.Since(countStart).Milliseconds(), agg.EventCount, filter.ProviderIDs, filter.Since.Format(time.RFC3339))
 	if agg.EventCount == 0 {
-		storeUsageViewCache(cacheNamespace, filter, agg, maxRowID, count)
 		return agg, nil
 	}
 	if err := loadMaterializedUsageAgg(ctx, db, matFilter, agg); err != nil {
 		return nil, err
 	}
-	storeUsageViewCache(cacheNamespace, filter, agg, maxRowID, count)
 	core.Tracef("[usage_view_perf] loadUsageViewForFilter TOTAL: %dms (providers=%v)", time.Since(filterStart).Milliseconds(), filter.ProviderIDs)
 	return agg, nil
 }
