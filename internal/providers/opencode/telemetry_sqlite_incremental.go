@@ -27,7 +27,8 @@ type opencodeSQLiteWatermark struct {
 	file os.FileInfo
 	// maxUpdated is the highest time_updated across message and part seen in
 	// the read that produced this watermark.
-	maxUpdated int64
+	legacy *int64
+	v2     *int64
 }
 
 // opencodeSQLiteReadResult is the outcome of one collection pass.
@@ -41,6 +42,7 @@ type opencodeSQLiteReadResult struct {
 	HasWatermark bool
 	// Incremental reports whether the pass read only changed messages.
 	Incremental bool
+	V2Watermark *int64
 }
 
 // collectTelemetryFromSQLiteSince collects OpenCode telemetry from dbPath.
@@ -58,7 +60,7 @@ type opencodeSQLiteReadResult struct {
 //
 // The database is opened read-only and all queries run in one read
 // transaction, so the watermark and the events come from the same snapshot.
-func collectTelemetryFromSQLiteSince(ctx context.Context, dbPath string, since *int64) (opencodeSQLiteReadResult, error) {
+func collectTelemetryFromSQLiteSince(ctx context.Context, dbPath string, since, sinceV2 *int64) (opencodeSQLiteReadResult, error) {
 	var res opencodeSQLiteReadResult
 	if strings.TrimSpace(dbPath) == "" {
 		return res, nil
@@ -86,6 +88,26 @@ func collectTelemetryFromSQLiteSince(ctx context.Context, dbPath string, since *
 	hasMessageTable, err := sqliteTableExists(ctx, tx, "message")
 	if err != nil {
 		return res, err
+	}
+	hasV2, err := sqliteTableExists(ctx, tx, "session_message")
+	if err != nil {
+		return res, err
+	}
+	if hasV2 {
+		var newest int64
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(time_updated), 0) FROM session_message`).Scan(&newest); err != nil {
+			return res, fmt.Errorf("query opencode sqlite v2 watermark: %w", err)
+		}
+		res.V2Watermark = &newest
+		var from *int64
+		if sinceV2 != nil && newest >= *sinceV2 {
+			threshold := *sinceV2 - opencodeSQLiteWatermarkSlackMS
+			from = &threshold
+		}
+		res.Events, err = collectSQLiteV2Events(ctx, tx, dbPath, from, hasMessageTable)
+		if err != nil {
+			return res, err
+		}
 	}
 	if !hasMessageTable {
 		return res, nil
@@ -122,7 +144,8 @@ func collectTelemetryFromSQLiteSince(ctx context.Context, dbPath string, since *
 		}
 	}
 
-	res.Events, err = collectSQLiteEvents(ctx, tx, dbPath, hasPartTable, scope)
+	legacy, err := collectSQLiteEvents(ctx, tx, dbPath, hasPartTable, scope)
+	res.Events = append(res.Events, legacy...)
 	return res, err
 }
 
@@ -196,15 +219,14 @@ func opencodeSQLiteChangedMessageIDs(ctx context.Context, q sqliteQuerier, hasPa
 
 // sqliteWatermarkSince returns the stored watermark for cacheKey if it still
 // describes the file at dbPath, or nil to request a full read.
-func (p *Provider) sqliteWatermarkSince(cacheKey string, current os.FileInfo) *int64 {
+func (p *Provider) sqliteWatermarkSince(cacheKey string, current os.FileInfo) (legacy, v2 *int64) {
 	p.telemetryCacheMu.Lock()
 	defer p.telemetryCacheMu.Unlock()
 	wm, ok := p.telemetryDBWatermarks[cacheKey]
 	if !ok || current == nil || wm.file == nil || !os.SameFile(wm.file, current) {
-		return nil
+		return nil, nil
 	}
-	since := wm.maxUpdated
-	return &since
+	return wm.legacy, wm.v2
 }
 
 // storeSQLiteWatermark records the outcome of a read. A result without a
@@ -212,12 +234,16 @@ func (p *Provider) sqliteWatermarkSince(cacheKey string, current os.FileInfo) *i
 func (p *Provider) storeSQLiteWatermark(cacheKey string, file os.FileInfo, res opencodeSQLiteReadResult) {
 	p.telemetryCacheMu.Lock()
 	defer p.telemetryCacheMu.Unlock()
-	if !res.HasWatermark || file == nil {
+	if (!res.HasWatermark && res.V2Watermark == nil) || file == nil {
 		delete(p.telemetryDBWatermarks, cacheKey)
 		return
 	}
 	if p.telemetryDBWatermarks == nil {
 		p.telemetryDBWatermarks = make(map[string]opencodeSQLiteWatermark)
 	}
-	p.telemetryDBWatermarks[cacheKey] = opencodeSQLiteWatermark{file: file, maxUpdated: res.Watermark}
+	wm := opencodeSQLiteWatermark{file: file, v2: res.V2Watermark}
+	if res.HasWatermark {
+		wm.legacy = &res.Watermark
+	}
+	p.telemetryDBWatermarks[cacheKey] = wm
 }

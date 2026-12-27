@@ -42,13 +42,18 @@ func TestCommandContextKillsWholeGroupOnCancel(t *testing.T) {
 		done <- err
 	}()
 
-	// Cancel (as a timeout would) once the child is up.
+	// Wait for the PID to be written before cancelling the child.
+	var pid int
 	for start := time.Now(); ; time.Sleep(20 * time.Millisecond) {
-		if _, err := os.Stat(pidFile); err == nil {
-			break
+		raw, err := os.ReadFile(pidFile)
+		if err == nil {
+			if parsed, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil && parsed > 0 {
+				pid = parsed
+				break
+			}
 		}
 		if time.Since(start) > 10*time.Second {
-			t.Fatal("child never started")
+			t.Fatal("child never wrote its PID")
 		}
 	}
 	cancel()
@@ -62,14 +67,6 @@ func TestCommandContextKillsWholeGroupOnCancel(t *testing.T) {
 		t.Fatal("command did not return after its deadline: the child kept the pipe open")
 	}
 
-	raw, err := os.ReadFile(pidFile)
-	if err != nil {
-		t.Fatalf("child never started: %v", err)
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-	if err != nil {
-		t.Fatalf("parse child pid: %v", err)
-	}
 	// The child must be gone, not orphaned. Allow a moment for the kernel to
 	// reap it after SIGKILL.
 	deadline := time.Now().Add(3 * time.Second)

@@ -16,6 +16,21 @@ import (
 
 func (p *Provider) System() string { return p.ID() }
 
+func (p *Provider) SetTelemetryStateStore(store shared.TelemetryStateStore) {
+	p.telemetryCacheMu.Lock()
+	defer p.telemetryCacheMu.Unlock()
+	p.telemetryCheckpoints = shared.TelemetryFileCheckpoints{Store: store}
+}
+
+func (p *Provider) FinishTelemetryCollection(ctx context.Context, committed bool) (bool, error) {
+	p.telemetryCacheMu.Lock()
+	defer p.telemetryCacheMu.Unlock()
+	if !committed {
+		clear(p.telemetryCache)
+	}
+	return p.telemetryCheckpoints.Finish(ctx, committed)
+}
+
 func (p *Provider) DefaultCollectOptions() shared.TelemetryCollectOptions {
 	primary, alt := DefaultTelemetryProjectsDirs()
 	return shared.TelemetryCollectOptions{
@@ -47,11 +62,18 @@ func (p *Provider) Collect(ctx context.Context, opts shared.TelemetryCollectOpti
 		return nil, nil
 	}
 
+	checkpoints := p.telemetryCheckpoints.Scope(ctx, fmt.Sprintf("file-checkpoints:claude-code:v1:%q:%q:%q", opts.Path("account_id", ""), projectsDir, altProjectsDir))
+	start := time.Now()
 	var out []shared.TelemetryEvent
 	pendingCache := make(map[string]*telemetryCacheEntry)
-	for path, info := range fileInfos {
+	for _, path := range shared.RecentTelemetryFiles(fileInfos) {
+		info := fileInfos[path]
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+
+		if checkpoints.Contains(path, info) {
+			continue
 		}
 
 		// Check cache: skip unchanged files entirely.
@@ -67,12 +89,13 @@ func (p *Provider) Collect(ctx context.Context, opts shared.TelemetryCollectOpti
 			// File grew (append-only): parse only new lines.
 			if info.Size() > entry.byteSize && entry.byteSize > 0 {
 				newEvents, newSize, err := parseTelemetryConversationFileFrom(path, entry.byteSize)
-				if err == nil && newSize > entry.byteSize {
+				if err == nil {
 					pendingCache[path] = &telemetryCacheEntry{
 						modTime:  info.ModTime(),
 						size:     max(info.Size(), newSize),
 						byteSize: newSize,
 					}
+					checkpoints.Read(path, info)
 					out = append(out, newEvents...)
 					continue
 				}
@@ -88,14 +111,19 @@ func (p *Provider) Collect(ctx context.Context, opts shared.TelemetryCollectOpti
 		}
 
 		// Full parse (cache miss or file shrunk).
-		events, err := ParseTelemetryConversationFile(path)
+		if !checkpoints.CollectHistory(start) {
+			continue
+		}
+		records, offset, err := readConversationRecords(path)
 		if err != nil {
 			continue
 		}
+		events := telemetryEventsFromRecords(path, records, true)
+		checkpoints.Read(path, info)
 		pendingCache[path] = &telemetryCacheEntry{
 			modTime:  info.ModTime(),
-			size:     info.Size(),
-			byteSize: info.Size(),
+			size:     max(info.Size(), offset),
+			byteSize: offset,
 		}
 		out = append(out, events...)
 	}
@@ -145,7 +173,16 @@ func parseTelemetryConversationFileFrom(path string, byteOffset int64) ([]shared
 	var records []conversationRecord
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 0, 256*1024), 10*1024*1024)
-	lineNumber := 0 // approximate — we don't know exact line from offset
+	finalPos := byteOffset
+	scanner.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		advance, line, err := bufio.ScanLines(data, atEOF)
+		if advance > 0 && data[advance-1] != '\n' && !json.Valid(line) {
+			return 0, nil, nil
+		}
+		finalPos += int64(advance)
+		return advance, line, err
+	})
+	lineNumber := 0 // relative to the starting offset
 	for scanner.Scan() {
 		lineNumber++
 		if rec, ok := conversationRecordFromLine(scanner.Bytes(), lineNumber, path, ""); ok {
@@ -153,11 +190,10 @@ func parseTelemetryConversationFileFrom(path string, byteOffset int64) ([]shared
 		}
 	}
 
-	// Calculate final position.
-	finalPos, _ := f.Seek(0, 1) // current position after scanning
-	if finalPos <= byteOffset {
-		finalPos = byteOffset
+	if err := scanner.Err(); err != nil {
+		return nil, byteOffset, err
 	}
+
 	// Merge streamed lines the same way the full parse does, so the
 	// append-only path neither keeps a message's partial first-line usage nor
 	// drops tool_use blocks written on its later lines.
@@ -167,7 +203,8 @@ func parseTelemetryConversationFileFrom(path string, byteOffset int64) ([]shared
 // ParseTelemetryConversationFile parses a Claude Code conversation JSONL file
 // and emits message/tool telemetry events.
 func ParseTelemetryConversationFile(path string) ([]shared.TelemetryEvent, error) {
-	return telemetryEventsFromRecords(path, parseConversationRecords(path), true), nil
+	records, _, err := readConversationRecords(path)
+	return telemetryEventsFromRecords(path, records, true), err
 }
 
 // telemetryEventsFromRecords emits one message_usage event per request and
