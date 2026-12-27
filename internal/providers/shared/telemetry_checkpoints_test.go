@@ -33,7 +33,7 @@ func TestTelemetryFileCheckpointAfterDurableIngest(t *testing.T) {
 	}
 	first := TelemetryFileCheckpoints{Store: store}
 	scope := first.Scope(ctx, "sessions")
-	scope.Read(path, info, info.Size())
+	scope.Read(path, info)
 	if _, err := first.Finish(ctx, false); err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +41,7 @@ func TestTelemetryFileCheckpointAfterDurableIngest(t *testing.T) {
 	if restart.Scope(ctx, "sessions").Contains(path, info) {
 		t.Fatal("a failed ingest must replay the file")
 	}
-	scope.Read(path, info, info.Size())
+	scope.Read(path, info)
 	if _, err := first.Finish(ctx, true); err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func TestTelemetryFileCheckpointAfterDurableIngest(t *testing.T) {
 	if scope.Contains(path, newInfo) {
 		t.Fatal("a changed file must be collected again")
 	}
-	scope.Read(path, newInfo, newInfo.Size()-1)
+	scope.Read(path, info) // Stale stat cannot checkpoint the new file.
 	if scope.CollectHistory(time.Now().Add(-time.Minute)) {
 		t.Fatal("expired budget allowed another cold read")
 	}

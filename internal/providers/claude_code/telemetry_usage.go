@@ -95,7 +95,7 @@ func (p *Provider) Collect(ctx context.Context, opts shared.TelemetryCollectOpti
 						size:     max(info.Size(), newSize),
 						byteSize: newSize,
 					}
-					checkpoints.Read(path, info, newSize)
+					checkpoints.Read(path, info)
 					out = append(out, newEvents...)
 					continue
 				}
@@ -119,7 +119,7 @@ func (p *Provider) Collect(ctx context.Context, opts shared.TelemetryCollectOpti
 			continue
 		}
 		events := telemetryEventsFromRecords(path, records, true)
-		checkpoints.Read(path, info, offset)
+		checkpoints.Read(path, info)
 		pendingCache[path] = &telemetryCacheEntry{
 			modTime:  info.ModTime(),
 			size:     max(info.Size(), offset),

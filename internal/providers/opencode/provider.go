@@ -38,6 +38,7 @@ type Provider struct {
 	telemetryCacheMu        sync.Mutex
 	telemetryDBFingerprints map[string]string
 	telemetryDBWatermarks   map[string]opencodeSQLiteWatermark
+	telemetryCheckpoints    shared.TelemetryFileCheckpoints
 }
 
 func New() *Provider {

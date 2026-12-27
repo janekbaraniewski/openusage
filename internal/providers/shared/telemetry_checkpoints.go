@@ -19,6 +19,7 @@ type TelemetryCheckpointSource interface {
 type telemetryFileStamp struct {
 	Size     int64
 	Modified time.Time
+	Revision string
 }
 
 // TelemetryFileCheckpoints remembers fully read files across daemon restarts.
@@ -88,21 +89,35 @@ func (s *TelemetryCheckpointScope) Contains(path string, info os.FileInfo) bool 
 	return found && stamp.Size == info.Size() && stamp.Modified.Equal(info.ModTime())
 }
 
-// Read stages a checkpoint only when the file still matches the stat taken
-// before parsing. A partial trailing record or concurrent append is retried
-// after a restart.
-func (s *TelemetryCheckpointScope) Read(path string, info os.FileInfo, parsedSize int64) {
-	if s == nil || parsedSize != info.Size() {
+// ContainsRevision and RecordRevision track a database and its WAL together.
+func (s *TelemetryCheckpointScope) ContainsRevision(path, revision string) bool {
+	return s != nil && revision != "" && s.files[path].Revision == revision
+}
+
+func (s *TelemetryCheckpointScope) RecordRevision(path, revision string) {
+	if s != nil && revision != "" {
+		s.stage(path, telemetryFileStamp{Revision: revision})
+	}
+}
+
+// Read stages a checkpoint after a successful scan of an unchanged file. A
+// partial trailing line is retried once the file grows and its stamp changes.
+func (s *TelemetryCheckpointScope) Read(path string, info os.FileInfo) {
+	if s == nil {
 		return
 	}
 	after, err := os.Stat(path)
 	if err != nil || !os.SameFile(after, info) || after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) {
 		return
 	}
+	s.stage(path, telemetryFileStamp{Size: info.Size(), Modified: info.ModTime()})
+}
+
+func (s *TelemetryCheckpointScope) stage(path string, stamp telemetryFileStamp) {
 	if s.pending == nil {
 		s.pending = make(map[string]telemetryFileStamp)
 	}
-	s.pending[path] = telemetryFileStamp{Size: info.Size(), Modified: info.ModTime()}
+	s.pending[path] = stamp
 }
 
 func (c *TelemetryFileCheckpoints) Finish(ctx context.Context, committed bool) (catchingUp bool, err error) {
