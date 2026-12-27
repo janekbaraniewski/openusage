@@ -9,16 +9,15 @@ import (
 	"github.com/janekbaraniewski/openusage/internal/browsercookies"
 	"github.com/janekbaraniewski/openusage/internal/config"
 	"github.com/janekbaraniewski/openusage/internal/core"
+	"github.com/janekbaraniewski/openusage/internal/providers/opencode"
 )
 
-// OpenCode console session (opencode.ai "auth" cookie). The OpenCode Go
+// OpenCode console session. The OpenCode Go
 // quota windows (5h / weekly / monthly) and the Zen balance are only exposed
 // through the web console, never to API keys, so the provider needs this
 // cookie to render real usage meters.
 const (
-	opencodeConsoleAccountID  = "opencode"
-	opencodeConsoleDomain     = ".opencode.ai"
-	opencodeConsoleCookieName = "auth"
+	opencodeConsoleAccountID = "opencode"
 
 	// opencodeSessionProbeInterval throttles the browser-store probe while
 	// no session has been imported yet. AutoDetect runs on every daemon
@@ -64,7 +63,7 @@ func detectOpenCodeConsoleSession(result *Result) {
 	acct := &result.Accounts[idx]
 
 	if sess, ok, err := opencodeLoadSession(acct.ID); err == nil && ok && sess.Value != "" {
-		attachOpenCodeSessionRef(acct, sess.SourceBrowser)
+		attachOpenCodeSessionRef(acct, sess)
 		acct.SetHint("console_session_source", "credentials_json")
 		return
 	}
@@ -81,14 +80,14 @@ func detectOpenCodeConsoleSession(result *Result) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	// browser "" = only the keychain-free stores (no OS prompt).
-	cookie, err := opencodeCookieReader().ReadCookie(ctx, opencodeConsoleDomain, opencodeConsoleCookieName, "")
+	cookie, err := opencode.ReadConsoleCookie(ctx, opencodeCookieReader(), "")
 	if err != nil || cookie.Value == "" || cookie.IsExpired() {
 		return
 	}
 
 	sess := config.BrowserSession{
-		Domain:        opencodeConsoleDomain,
-		CookieName:    opencodeConsoleCookieName,
+		Domain:        cookie.Domain,
+		CookieName:    cookie.Name,
 		Value:         cookie.Value,
 		SourceBrowser: cookie.Source,
 		CapturedAt:    now.UTC().Format(time.RFC3339),
@@ -100,15 +99,15 @@ func detectOpenCodeConsoleSession(result *Result) {
 		log.Printf("[detect] OpenCode console session: save failed: %v", err)
 		return
 	}
-	attachOpenCodeSessionRef(acct, cookie.Source)
+	attachOpenCodeSessionRef(acct, sess)
 	acct.SetHint("console_session_source", "browser:"+cookie.Source)
 	log.Printf("[detect] OpenCode console session imported from %s", cookie.Source)
 }
 
-func attachOpenCodeSessionRef(acct *core.AccountConfig, browser string) {
+func attachOpenCodeSessionRef(acct *core.AccountConfig, session config.BrowserSession) {
 	acct.BrowserCookie = &core.BrowserCookieRef{
-		Domain:        opencodeConsoleDomain,
-		CookieName:    opencodeConsoleCookieName,
-		SourceBrowser: browser,
+		Domain:        core.FirstNonEmpty(session.Domain, opencode.ConsoleCookieDomain),
+		CookieName:    core.FirstNonEmpty(session.CookieName, opencode.ConsoleCookieName),
+		SourceBrowser: session.SourceBrowser,
 	}
 }

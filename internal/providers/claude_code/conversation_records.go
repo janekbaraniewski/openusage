@@ -29,6 +29,11 @@ type conversationRecord struct {
 var assistantToken = []byte(`"assistant"`)
 
 func parseConversationRecords(path string) []conversationRecord {
+	records, _, _ := readConversationRecords(path)
+	return records
+}
+
+func readConversationRecords(path string) ([]conversationRecord, int64, error) {
 	// Resolve the agent label once per file. Detection touches sidecar
 	// metadata and (optionally) the parent transcript, so we want to amortise
 	// the I/O across every record in the file.
@@ -44,12 +49,16 @@ func parseConversationRecords(path string) []conversationRecord {
 		}
 	})
 	if err != nil {
-		return nil
+		return nil, 0, err
 	}
 	if rec, ok := conversationRecordFromLine(res.Tail, res.TailLine, path, agentLabel); ok {
 		records = append(records, rec)
 	}
-	return mergeStreamingDuplicates(records)
+	offset := r.Offset()
+	if len(res.Tail) > 0 && json.Valid(res.Tail) {
+		offset += int64(len(res.Tail))
+	}
+	return mergeStreamingDuplicates(records), offset, nil
 }
 
 // conversationRecordFromLine decodes one JSONL line into an assistant

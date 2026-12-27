@@ -33,6 +33,9 @@ only in the periodic reports.
 Where a tool records tokens but no cost, the cost is computed from token counts
 via the pricing layer (online); pass `--offline` to skip that.
 
+For Codex, reports split cached input and reasoning into their own token counts.
+Report totals and estimated costs count each token once.
+
 ### Common flags
 
 ```bash
@@ -45,13 +48,14 @@ openusage daily --provider claude_code --offline   # local-only, no network
 - `--json` emits a stable JSON document (`{ kind, rows, totals, note }`) you can
   pipe into `jq`.
 - `--breakdown` / `-b` adds a per-model breakdown beneath each row.
-- `--since` / `--until` take `YYYY-MM-DD` and are inclusive.
+- `--since` / `--until` take inclusive dates (`YYYY-MM-DD`) in your local timezone.
+- Daily, weekly, and monthly reports use the same local calendar to group timestamped usage.
 - `--provider` and `--project` filter the stream.
 - `--mode` chooses how cost is derived:
   - `calculate` (default) recomputes from tokens at current rates,
   - `display` trusts the cost recorded in the logs,
   - `auto` uses the logged cost when present and recomputes otherwise.
-- `--offline` skips network pricing lookups and uses embedded rates.
+- `--offline` skips network pricing lookups and uses embedded rates for known models. Claude Code uses family estimates for models missing from the bundled catalog.
 
 Costs are API-equivalent estimates derived from token counts, not subscription
 charges.
