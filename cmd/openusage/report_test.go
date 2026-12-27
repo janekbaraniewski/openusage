@@ -18,7 +18,7 @@ func TestParseReportDate_UsesCalendarDayBounds(t *testing.T) {
 		{"fall back", "America/Chicago", "2026-11-01", "00:00:00", 25},
 		{"before skipped midnight", "America/Santiago", "2026-09-05", "00:00:00", 24},
 		{"skipped midnight", "America/Santiago", "2026-09-06", "01:00:00", 23},
-		{"repeated midnight", "America/Havana", "2026-11-01", "00:00:00", 25},
+		{"repeated midnight", "America/Havana", "2024-11-03", "00:00:00", 25},
 		{"leap year end", "Africa/Cairo", "2024-12-31", "00:00:00", 24},
 	}
 	for _, tt := range tests {

@@ -351,12 +351,16 @@ func (s *Service) flushBacklog(ctx context.Context, retryReqs []telemetry.Ingest
 	s.spoolMu.Lock()
 	if len(retryReqs) > 0 {
 		n, err := s.pipeline.EnqueueRequests(retryReqs)
+		enqueued = n
 		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("retry enqueue: %v", err))
-		} else {
-			enqueued = n
 		}
 	}
+	if limit == 0 {
+		s.spoolMu.Unlock()
+		return telemetry.FlushResult{}, enqueued, warnings
+	}
+
 	flush, flushWarnings := FlushInBatches(ctx, s.pipeline, limit)
 	s.spoolMu.Unlock()
 

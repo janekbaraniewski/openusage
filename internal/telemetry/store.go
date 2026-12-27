@@ -540,7 +540,7 @@ func (s *Store) ingestInTx(ctx context.Context, ex *ingestExec, req IngestReques
 	now := s.now().UTC()
 	payloadHash := sha256.Sum256(payloadBytes)
 
-	if _, err := ex.exec(ctx, sqlInsertRawEvent,
+	if err := ex.write(ctx, sqlInsertRawEvent,
 		rawEventID,
 		now.Format(time.RFC3339Nano),
 		string(norm.SourceSystem),
@@ -554,7 +554,7 @@ func (s *Store) ingestInTx(ctx context.Context, ex *ingestExec, req IngestReques
 		return IngestResult{}, fmt.Errorf("telemetry: insert raw event: %w", err)
 	}
 
-	_, err = ex.exec(ctx, sqlInsertCanonicalEvent,
+	err = ex.write(ctx, sqlInsertCanonicalEvent,
 		eventID,
 		norm.OccurredAt.Format(time.RFC3339Nano),
 		nullable(norm.ProviderID),
@@ -767,7 +767,7 @@ func mergeCanonicalEvent(ctx context.Context, ex *ingestExec, current storedCano
 		return result, nil
 	}
 
-	_, err := ex.exec(ctx, `
+	err := ex.write(ctx, `
 		UPDATE usage_events
 		SET
 			provider_id = ?,

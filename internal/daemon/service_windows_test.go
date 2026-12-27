@@ -46,7 +46,7 @@ func TestTaskXML_HidesDirectDaemonAction(t *testing.T) {
 	if task.Action.Arguments != wantArguments {
 		t.Errorf("task arguments = %q, want %q", task.Action.Arguments, wantArguments)
 	}
-	if task.RestartInterval != "PT1M" || task.RestartCount != 999 {
-		t.Errorf("restart policy = (%q, %d), want PT1M and 999", task.RestartInterval, task.RestartCount)
+	if task.RestartInterval != "PT1M" || task.RestartCount != 255 {
+		t.Errorf("restart policy = (%q, %d), want PT1M and 255", task.RestartInterval, task.RestartCount)
 	}
 }
