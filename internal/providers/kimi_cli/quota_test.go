@@ -357,3 +357,35 @@ func TestResolveCredentialsPath_OnlyKimiCode(t *testing.T) {
 		t.Errorf("missing override silently fell back: %q", got)
 	}
 }
+
+func TestFetchKeepsQuotaDuringTemporaryFailure(t *testing.T) {
+	now := time.Date(2026, 9, 19, 1, 0, 0, 0, time.UTC)
+	setHome(t, t.TempDir())
+	var status atomic.Int32
+	status.Store(http.StatusOK)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(int(status.Load()))
+		_, _ = w.Write([]byte(quotaFixture))
+	}))
+	defer srv.Close()
+	path := filepath.Join(t.TempDir(), "credentials.json")
+	writeCredentials(t, path, "active", now.Add(time.Hour))
+	account := quotaAccount("one", path, srv.URL)
+	p := New()
+	check := func(at time.Time, wantQuota bool) core.UsageSnapshot {
+		t.Helper()
+		p.clock = fixedClock{t: at}
+		snap, err := p.Fetch(context.Background(), account)
+		_, gotQuota := snap.Metrics["usage_five_hour"]
+		if err != nil || gotQuota != wantQuota {
+			t.Fatalf("quota present = %t with error %v, want %t", gotQuota, err, wantQuota)
+		}
+		return snap
+	}
+	check(now, true)
+	status.Store(http.StatusServiceUnavailable)
+	if snap := check(now.Add(quotaCacheTTL+time.Second), true); snap.Diagnostics["quota_error"] == "" {
+		t.Fatal("cached quota needs a refresh diagnostic")
+	}
+	check(now.Add(quotaStaleTTL+quotaCacheTTL), false)
+}
