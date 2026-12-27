@@ -111,6 +111,22 @@ type partSummary struct {
 
 func (p *Provider) System() string { return p.ID() }
 
+func (p *Provider) SetTelemetryStateStore(store shared.TelemetryStateStore) {
+	p.telemetryCacheMu.Lock()
+	defer p.telemetryCacheMu.Unlock()
+	p.telemetryCheckpoints = shared.TelemetryFileCheckpoints{Store: store}
+}
+
+func (p *Provider) FinishTelemetryCollection(ctx context.Context, committed bool) (bool, error) {
+	p.telemetryCacheMu.Lock()
+	defer p.telemetryCacheMu.Unlock()
+	if !committed {
+		clear(p.telemetryDBFingerprints)
+		clear(p.telemetryDBWatermarks)
+	}
+	return p.telemetryCheckpoints.Finish(ctx, committed)
+}
+
 func (p *Provider) DefaultCollectOptions() shared.TelemetryCollectOptions {
 	home, _ := os.UserHomeDir()
 	return shared.TelemetryCollectOptions{
@@ -149,7 +165,11 @@ func (p *Provider) Collect(ctx context.Context, opts shared.TelemetryCollectOpti
 		if p.telemetryDBFingerprints == nil {
 			p.telemetryDBFingerprints = make(map[string]string)
 		}
+		checkpoints := p.telemetryCheckpoints.Scope(ctx, fmt.Sprintf("sqlite-checkpoints:opencode:v2:%q", accountID))
 		cachedFingerprint := p.telemetryDBFingerprints[cacheKey]
+		if checkpoints.ContainsRevision(dbPath, fingerprint) {
+			cachedFingerprint = fingerprint
+		}
 		if cachedFingerprint == "" && fingerprint != "" && opencodeBaselineExistingEnabled() {
 			p.telemetryDBFingerprints[cacheKey] = fingerprint
 			cachedFingerprint = fingerprint
@@ -177,6 +197,7 @@ func (p *Provider) Collect(ctx context.Context, opts shared.TelemetryCollectOpti
 			// must trigger another pass.
 			p.telemetryCacheMu.Lock()
 			p.telemetryDBFingerprints[cacheKey] = fingerprint
+			checkpoints.RecordRevision(dbPath, fingerprint)
 			p.telemetryCacheMu.Unlock()
 		}
 	}

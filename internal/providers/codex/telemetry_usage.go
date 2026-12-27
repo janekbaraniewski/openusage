@@ -132,7 +132,7 @@ func (p *Provider) Collect(ctx context.Context, opts shared.TelemetryCollectOpti
 						lineNumber: nextLineNumber,
 						state:      nextState,
 					}
-					checkpoints.Read(path, info, nextOffset)
+					checkpoints.Read(path, info)
 					out = append(out, events...)
 					continue
 				}
@@ -179,11 +179,7 @@ func (p *Provider) Collect(ctx context.Context, opts shared.TelemetryCollectOpti
 			lineNumber: nextLineNumber,
 			state:      state,
 		}
-		if compressed {
-			checkpoints.Read(path, info, info.Size())
-		} else {
-			checkpoints.Read(path, info, nextOffset)
-		}
+		checkpoints.Read(path, info)
 		out = append(out, events...)
 	}
 	for path, entry := range pendingCache {
@@ -491,7 +487,7 @@ func parseTelemetrySessionFileFrom(path string, byteOffset int64, lineNumber int
 		}
 		pending = nil
 	}
-	nextOffset, nextLineNumber, err := walkSessionFileFrom(path, byteOffset, lineNumber, func(record sessionLine) error {
+	nextOffset, nextLineNumber, err := walkSessionLines(path, byteOffset, -1, lineNumber, keepBreakdownLine, func(record sessionLine) error {
 		switch {
 		case record.SessionMeta != nil:
 			applyTelemetrySessionMeta(state, record.SessionMeta)
@@ -555,47 +551,7 @@ func parseTelemetrySessionFileFrom(path string, byteOffset int64, lineNumber int
 			if m := core.FirstNonEmpty(payload.Model, payload.ModelID); strings.TrimSpace(m) != "" {
 				eventModel = strings.TrimSpace(m)
 			}
-			if strings.TrimSpace(eventModel) == "" {
-				// Buffer early unknowns (first token_counts before any
-				// turn_context/thread_settings) and flush to first real model
-				ev := shared.TelemetryEvent{
-					SchemaVersion: "codex_session_v1",
-					Channel:       shared.TelemetryChannelJSONL,
-					OccurredAt:    occurredAt,
-					AccountID:     "codex",
-					WorkspaceID:   state.workspaceID,
-					SessionID:     state.sessionID,
-					TurnID:        turnID,
-					MessageID:     messageID,
-					ProviderID:    codexTelemetryProviderID,
-					AgentName:     "codex",
-					EventType:     shared.TelemetryEventTypeMessageUsage,
-					ModelRaw:      eventModel,
-					TokenUsage: core.TokenUsage{
-						InputTokens:     core.Int64Ptr(int64(delta.InputTokens)),
-						OutputTokens:    core.Int64Ptr(int64(delta.OutputTokens)),
-						ReasoningTokens: core.Int64Ptr(int64(delta.ReasoningOutputTokens)),
-						CacheReadTokens: core.Int64Ptr(int64(delta.CachedInputTokens)),
-						TotalTokens:     core.Int64Ptr(int64(delta.TotalTokens)),
-					},
-					Status: shared.TelemetryStatusOK,
-					Payload: map[string]any{
-						"source_file":       path,
-						"line":              record.LineNumber,
-						"upstream_provider": state.upstreamProviderID,
-						"client":            state.clientName,
-						"client_source":     state.clientSource,
-						"client_originator": state.clientOriginator,
-					},
-				}
-				pending = append(pending, &ev)
-				return nil
-			}
-			if len(pending) > 0 {
-				flushPending(eventModel)
-			}
-
-			out = append(out, shared.TelemetryEvent{
+			ev := shared.TelemetryEvent{
 				SchemaVersion: "codex_session_v1",
 				Channel:       shared.TelemetryChannelJSONL,
 				OccurredAt:    occurredAt,
@@ -624,7 +580,16 @@ func parseTelemetrySessionFileFrom(path string, byteOffset int64, lineNumber int
 					"client_source":     state.clientSource,
 					"client_originator": state.clientOriginator,
 				},
-			})
+			}
+			if strings.TrimSpace(eventModel) == "" {
+				// Label early token counts when the first model arrives.
+				pending = append(pending, &ev)
+				return nil
+			}
+			if len(pending) > 0 {
+				flushPending(eventModel)
+			}
+			out = append(out, ev)
 		case record.ResponseItem != nil:
 			item := record.ResponseItem
 			occurredAt := time.Now().UTC()
