@@ -1,14 +1,14 @@
 package claude_code
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"os"
 	"reflect"
 	"strings"
 	"time"
+
+	"github.com/janekbaraniewski/openusage/internal/providers/shared"
 )
 
 type conversationRecord struct {
@@ -29,29 +29,36 @@ type conversationRecord struct {
 var assistantToken = []byte(`"assistant"`)
 
 func parseConversationRecords(path string) []conversationRecord {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
+	records, _, _ := readConversationRecords(path)
+	return records
+}
 
+func readConversationRecords(path string) ([]conversationRecord, int64, error) {
 	// Resolve the agent label once per file. Detection touches sidecar
 	// metadata and (optionally) the parent transcript, so we want to amortise
 	// the I/O across every record in the file.
 	agentLabel := detectAgentType(path)
 
+	// Same line splitting as the incremental dashboard reader: complete
+	// lines, then a final line without a newline if it decodes.
 	var records []conversationRecord
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 0, 256*1024), 10*1024*1024)
-	lineNumber := 0
-
-	for scanner.Scan() {
-		lineNumber++
-		if rec, ok := conversationRecordFromLine(scanner.Bytes(), lineNumber, path, agentLabel); ok {
+	var r shared.IncrementalReader
+	res, err := r.Read(path, nil, func(line []byte, lineNumber int) {
+		if rec, ok := conversationRecordFromLine(line, lineNumber, path, agentLabel); ok {
 			records = append(records, rec)
 		}
+	})
+	if err != nil {
+		return nil, 0, err
 	}
-	return mergeStreamingDuplicates(records)
+	if rec, ok := conversationRecordFromLine(res.Tail, res.TailLine, path, agentLabel); ok {
+		records = append(records, rec)
+	}
+	offset := r.Offset()
+	if len(res.Tail) > 0 && json.Valid(res.Tail) {
+		offset += int64(len(res.Tail))
+	}
+	return mergeStreamingDuplicates(records), offset, nil
 }
 
 // conversationRecordFromLine decodes one JSONL line into an assistant

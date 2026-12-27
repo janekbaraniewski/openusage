@@ -30,13 +30,15 @@ OpenUsage also adopts API keys written to OpenCode's `auth.json` automatically. 
 
 ### Quota meters (OpenCode Go) and balance
 
-The OpenCode Go 5h / weekly / monthly quota windows and the Zen balance are only available from the opencode.ai web console. API keys (Zen or Go) can't read them. To get usage meters on the tile, OpenUsage needs your console session cookie (`auth` on `.opencode.ai`):
+The OpenCode Go 5h / weekly / monthly quota windows and the Zen balance are only available from the opencode.ai web console. API keys (Zen or Go) can't read them. To get usage meters on the tile, OpenUsage needs your console session cookie (`__Host-console_session` on `opencode.ai`, or `auth` for older console sessions):
 
 1. Log into [opencode.ai](https://opencode.ai/auth) in your browser.
 2. **Firefox or Safari:** nothing else to do. Auto-detection imports the session silently (it retries at most every 10 minutes until it finds one) and stores it in `credentials.json`.
 3. **Chrome, Arc, Brave, Edge and other Chromium browsers:** their cookie stores are keychain-protected, so OpenUsage never reads them in the background. Open Settings → 5 KEYS, highlight `opencode`, and press `c` once. You may get one keychain prompt.
 
 Once a session is stored, each poll reads it from `credentials.json` and never re-reads the browser. The tile then shows a gauge for each quota window with `% used`, a reset countdown, and a pace projection, plus the console balance. Until then, the tile shows a one-line hint such as `Connect OpenCode console for Go quota meters`. If the session expires, the hint changes to `OpenCode console session expired`; log in again and press `c`.
+
+Windows Chromium profiles can restrict session access with app-bound encryption. Use a Firefox session for console import when the browser picker reports that the cookie cannot be read.
 
 When the key comes from the `opencode-go` entry in OpenCode's `auth.json`, the account gets an `opencode_plan: go` hint, so the tile knows Go quota is expected.
 
@@ -107,6 +109,7 @@ If the upstream provider doesn't have an account configured in OpenUsage, the ev
 
 - Polling: every 30 s by default.
 - Telemetry: real-time (events ingested as the plugin emits them, dedup'd in the daemon's SQLite store).
+- Local database: the daemon also reads OpenCode's `~/.local/share/opencode/opencode.db` (read-only). It supports the legacy message and part tables and the newer session_message table, including inline tools. Both formats can coexist. It keeps legacy step-level detail for message IDs present in both tables. It skips the database while it is unchanged. When it changes, the daemon reads only the messages updated since the last read, plus a two-minute overlap that dedup absorbs. A full read happens on the first cycle, after the file is replaced, or when its newest rows are older than the last read.
 - Console enrichment: same cadence as polling.
 
 ## API endpoints used

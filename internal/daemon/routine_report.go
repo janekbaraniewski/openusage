@@ -63,7 +63,7 @@ func (s *Service) handleRoutineReport(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, "failed to ingest report")
 		return
 	}
-	if tally.ingested > 0 {
+	if tally.ingested+tally.updated > 0 {
 		s.markDataIngested()
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"accepted": tally.ingested + tally.deduped, "deduped": tally.deduped})

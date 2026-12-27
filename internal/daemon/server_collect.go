@@ -7,15 +7,57 @@ import (
 
 	"github.com/janekbaraniewski/openusage/internal/config"
 	"github.com/janekbaraniewski/openusage/internal/core"
+	"github.com/janekbaraniewski/openusage/internal/providers/shared"
 	"github.com/janekbaraniewski/openusage/internal/telemetry"
 )
 
-func (s *Service) runCollectLoop(ctx context.Context) {
-	interval := s.cfg.CollectInterval
-	maxInterval := 5 * time.Minute
-	consecutiveEmpty := 0
+// collectBackoff tracks the adaptive interval of the telemetry collect loop.
+// It backs off when cycles ingest nothing new. Backoff is keyed on newly
+// ingested events, not on how many events collectors returned: several
+// collectors (Ollama, Copilot, Antigravity, Gemini CLI, OpenCode JSONL)
+// re-emit their full history every cycle and rely on store-level dedup, so the
+// returned count never drops to zero on an idle machine.
+type collectBackoff struct {
+	base             time.Duration
+	max              time.Duration
+	interval         time.Duration
+	consecutiveEmpty int
+}
 
-	s.infof("collect_loop_start", "interval=%s", interval)
+const collectBackoffMax = 5 * time.Minute
+
+func newCollectBackoff(base time.Duration) *collectBackoff {
+	return &collectBackoff{base: base, max: collectBackoffMax, interval: base}
+}
+
+// observe records the outcome of one cycle and returns the next interval and
+// whether it changed. Change-triggered cycles that ingest nothing are ignored:
+// noisy filesystem notifications must not accelerate periodic backoff.
+func (b *collectBackoff) observe(ingested int, triggeredByChange, catchingUp bool) (time.Duration, bool) {
+	prev := b.interval
+	if ingested > 0 || catchingUp {
+		b.consecutiveEmpty = 0
+		b.interval = b.base
+		return b.interval, b.interval != prev
+	}
+	if triggeredByChange {
+		return b.interval, false
+	}
+	b.consecutiveEmpty++
+	if b.consecutiveEmpty >= 3 {
+		next := b.interval * 2
+		if next > b.max {
+			next = b.max
+		}
+		b.interval = next
+	}
+	return b.interval, b.interval != prev
+}
+
+func (s *Service) runCollectLoop(ctx context.Context) {
+	backoff := newCollectBackoff(s.cfg.CollectInterval)
+
+	s.infof("collect_loop_start", "interval=%s", backoff.interval)
 	s.collectAndFlush(ctx)
 	for {
 		triggeredByChange := false
@@ -23,35 +65,21 @@ func (s *Service) runCollectLoop(ctx context.Context) {
 		case <-ctx.Done():
 			s.infof("collect_loop_stop", "reason=context_done")
 			return
-		case <-time.After(interval):
+		case <-time.After(backoff.interval):
 		case <-s.collectNow:
 			triggeredByChange = true
 		}
 
-		collected := s.collectAndFlush(ctx)
-		if collected == 0 {
-			// Noisy filesystem notifications must not accelerate periodic
-			// backoff; they already received an immediate collection attempt.
-			if triggeredByChange {
-				continue
-			}
-			consecutiveEmpty++
-			if consecutiveEmpty >= 3 {
-				newInterval := interval * 2
-				if newInterval > maxInterval {
-					newInterval = maxInterval
-				}
-				if newInterval != interval {
-					interval = newInterval
-					s.infof("collect_backoff", "interval=%s empty_cycles=%d", interval, consecutiveEmpty)
-				}
-			}
+		ingested, catchingUp := s.collectAndFlush(ctx)
+		prev := backoff.interval
+		interval, changed := backoff.observe(ingested, triggeredByChange, catchingUp)
+		if !changed {
+			continue
+		}
+		if ingested > 0 || catchingUp {
+			s.infof("collect_reset", "interval=%s→%s ingested=%d", prev, interval, ingested)
 		} else {
-			if consecutiveEmpty > 0 && interval != s.cfg.CollectInterval {
-				s.infof("collect_reset", "interval=%s→%s collected=%d", interval, s.cfg.CollectInterval, collected)
-			}
-			consecutiveEmpty = 0
-			interval = s.cfg.CollectInterval
+			s.infof("collect_backoff", "interval=%s empty_cycles=%d", interval, backoff.consecutiveEmpty)
 		}
 	}
 }
@@ -80,9 +108,12 @@ func (s *Service) pushToExporter(_ context.Context, snaps map[string]core.UsageS
 	s.exp.Ingest(snaps)
 }
 
-func (s *Service) collectAndFlush(ctx context.Context) int {
+// collectAndFlush runs one collection cycle and returns the number of events
+// newly ingested (direct plus backlog flush). Deduplicated re-emissions do not
+// count, so the collect loop can back off while sources are idle.
+func (s *Service) collectAndFlush(ctx context.Context) (ingested int, catchingUp bool) {
 	if s == nil {
-		return 0
+		return 0, false
 	}
 	started := time.Now()
 	const backlogFlushLimit = 2000
@@ -112,36 +143,46 @@ func (s *Service) collectAndFlush(ctx context.Context) int {
 	// Detail past the hot window is downsampled into usage_rollup_daily and then
 	// pruned (see pruneOldData).
 	direct, retries := s.ingestBatch(ctx, allReqs)
-	if direct.ingested > 0 {
+	if direct.ingested+direct.updated > 0 {
 		s.markDataIngested()
 	}
 	flush, enqueued, flushWarnings := s.flushBacklog(ctx, retries, backlogFlushLimit)
-	if flush.Ingested > 0 {
+	if flush.Ingested+flush.Updated > 0 {
 		s.markDataIngested()
 	}
 	warnings = append(warnings, flushWarnings...)
+	persisted := enqueued == len(retries) && ctx.Err() == nil
+	for _, source := range s.telemetrySources {
+		if checkpointed, ok := source.(shared.TelemetryCheckpointSource); ok {
+			more, err := checkpointed.FinishTelemetryCollection(ctx, persisted)
+			catchingUp = catchingUp || more
+			if err != nil {
+				warnings = append(warnings, fmt.Sprintf("%s checkpoint: %v", source.System(), err))
+			}
+		}
+	}
 
 	durationMs := time.Since(started).Milliseconds()
 	if totalCollected > 0 || direct.processed > 0 || enqueued > 0 || flush.Processed > 0 || len(warnings) > 0 {
 		s.infof(
 			"collect_cycle",
-			"duration_ms=%d collected=%d direct_processed=%d direct_ingested=%d direct_deduped=%d direct_failed=%d enqueued=%d flush_processed=%d flush_ingested=%d flush_deduped=%d flush_failed=%d warnings=%d",
+			"duration_ms=%d collected=%d direct_processed=%d direct_ingested=%d direct_deduped=%d direct_failed=%d enqueued=%d flush_processed=%d flush_ingested=%d flush_deduped=%d flush_failed=%d catching_up=%t warnings=%d",
 			durationMs, totalCollected,
 			direct.processed, direct.ingested, direct.deduped, direct.failed,
-			enqueued, flush.Processed, flush.Ingested, flush.Deduped, flush.Failed,
+			enqueued, flush.Processed, flush.Ingested, flush.Deduped, flush.Failed, catchingUp,
 			len(warnings),
 		)
 		for _, warning := range warnings {
 			s.warnf("collect_warning", "message=%q", warning)
 		}
-		return totalCollected
+		return direct.ingested + flush.Ingested, catchingUp
 	}
 
 	if durationMs >= 1500 && s.shouldLog("collect_slow", 30*time.Second) {
 		s.infof("collect_idle_slow", "duration_ms=%d", durationMs)
 	}
 
-	return totalCollected
+	return direct.ingested + flush.Ingested, catchingUp
 }
 
 const telemetryPayloadMaintenanceBatchSize = 10000

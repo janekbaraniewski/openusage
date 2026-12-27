@@ -131,7 +131,7 @@ func TestHandleRoutineReportPersistsAndDeduplicates(t *testing.T) {
 	}
 	snapshots, err := svc.computeReadModel(context.Background(), ReadModelRequest{
 		Accounts:   []ReadModelAccount{{AccountID: "claude", ProviderID: "claude_code"}},
-		TimeWindow: "30d",
+		TimeWindow: "all",
 	})
 	if err != nil {
 		t.Fatalf("compute Routine Cloud read model: %v", err)

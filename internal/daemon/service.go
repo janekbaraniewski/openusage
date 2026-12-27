@@ -383,6 +383,7 @@ var daemonInstallEnvVars = []string{
 	"GROQ_API_KEY",
 	"MISTRAL_API_KEY",
 	"DEEPSEEK_API_KEY",
+	"MARTLLM_API_KEY",
 	"MOONSHOT_API_KEY",
 	"XAI_API_KEY",
 	"ZAI_API_KEY",

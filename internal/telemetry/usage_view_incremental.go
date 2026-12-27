@@ -25,6 +25,7 @@ type incrementalUsageState struct {
 	appliedChanges  int64
 	filter          usageFilter
 	acc             *usageAccumulator
+	cached          *telemetryUsageAgg
 }
 
 type usageViewEvent struct {
@@ -74,7 +75,8 @@ func buildIncrementalUsageState(ctx context.Context, db *sql.DB, filter usageFil
 	if err := rows.Err(); err != nil {
 		return nil, nil, fmt.Errorf("iterate incremental usage winners: %w", err)
 	}
-	return state, state.acc.snapshot(), nil
+	state.cached = state.acc.snapshot()
+	return state, state.cached, nil
 }
 
 const usageViewEventSelect = `
@@ -228,11 +230,15 @@ func (s *incrementalUsageState) advanceFilter(next usageFilter) bool {
 }
 
 func (s *incrementalUsageState) applyChanges(ctx context.Context, db *sql.DB, filter usageFilter) (*telemetryUsageAgg, bool, error) {
+	previousSince := s.filter.Since
 	if !s.advanceFilter(filter) {
 		return nil, false, nil
 	}
 	var minSeq, maxSeq int64
-	if err := db.QueryRowContext(ctx, `SELECT COALESCE(MIN(seq), 0), COALESCE(MAX(seq), 0) FROM usage_event_changes`).Scan(&minSeq, &maxSeq); err != nil {
+	// Two scalar subqueries, not MIN(seq), MAX(seq) in one SELECT: SQLite
+	// only applies its single-seek min/max optimization when the aggregate is
+	// alone in its query; combined, it scans the whole seq index.
+	if err := db.QueryRowContext(ctx, `SELECT COALESCE((SELECT MIN(seq) FROM usage_event_changes), 0), COALESCE((SELECT MAX(seq) FROM usage_event_changes), 0)`).Scan(&minSeq, &maxSeq); err != nil {
 		return nil, false, fmt.Errorf("probe incremental usage changes: %w", err)
 	}
 	if minSeq > 0 && s.changeSeq < minSeq-1 {
@@ -240,8 +246,14 @@ func (s *incrementalUsageState) applyChanges(ctx context.Context, db *sql.DB, fi
 		// rebuild is required; replaying only the remaining suffix would be wrong.
 		return nil, false, nil
 	}
-	if maxSeq <= s.changeSeq {
-		return s.acc.snapshot(), true, nil
+	if maxSeq < s.changeSeq {
+		return nil, false, nil
+	}
+	if maxSeq == s.changeSeq {
+		if s.cached == nil || !previousSince.Equal(filter.Since) {
+			s.cached = s.acc.snapshot()
+		}
+		return s.cached, true, nil
 	}
 	rows, err := db.QueryContext(ctx, `SELECT seq, event_id, operation FROM usage_event_changes WHERE seq > ? ORDER BY seq`, s.changeSeq)
 	if err != nil {
@@ -268,7 +280,8 @@ func (s *incrementalUsageState) applyChanges(ctx context.Context, db *sql.DB, fi
 		return nil, false, err
 	}
 	if len(changes) == 0 {
-		return s.acc.snapshot(), true, nil
+		s.cached = s.acc.snapshot()
+		return s.cached, true, nil
 	}
 
 	// Coalesce: for each event_id keep only the latest operation. The change
@@ -310,7 +323,8 @@ func (s *incrementalUsageState) applyChanges(ctx context.Context, db *sql.DB, fi
 		s.appliedChanges++
 	}
 	s.changeSeq = appliedMaxSeq
-	return s.acc.snapshot(), true, nil
+	s.cached = s.acc.snapshot()
+	return s.cached, true, nil
 }
 
 func loadUsageViewEventByID(ctx context.Context, db *sql.DB, eventID string) (usageViewEvent, bool, error) {

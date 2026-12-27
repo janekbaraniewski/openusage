@@ -24,6 +24,21 @@ const (
 
 func (p *Provider) System() string { return p.ID() }
 
+func (p *Provider) SetTelemetryStateStore(store shared.TelemetryStateStore) {
+	p.telemetryCacheMu.Lock()
+	defer p.telemetryCacheMu.Unlock()
+	p.telemetryCheckpoints = shared.TelemetryFileCheckpoints{Store: store}
+}
+
+func (p *Provider) FinishTelemetryCollection(ctx context.Context, committed bool) (bool, error) {
+	p.telemetryCacheMu.Lock()
+	defer p.telemetryCacheMu.Unlock()
+	if !committed {
+		clear(p.telemetryCache)
+	}
+	return p.telemetryCheckpoints.Finish(ctx, committed)
+}
+
 func (p *Provider) DefaultCollectOptions() shared.TelemetryCollectOptions {
 	return shared.TelemetryCollectOptions{
 		Paths: map[string]string{
@@ -39,7 +54,7 @@ func (p *Provider) Collect(ctx context.Context, opts shared.TelemetryCollectOpti
 	baselineRecentWindow := codexBaselineRecentWindow(opts)
 	baselineCutoff := time.Now().Add(-baselineRecentWindow)
 
-	fileInfos, err := shared.CollectFilesWithStat([]string{sessionsDir}, map[string]bool{".jsonl": true})
+	fileInfos, err := collectSessionFileInfos(sessionsDir)
 	if err != nil {
 		return nil, fmt.Errorf("collect codex telemetry files: %w", err)
 	}
@@ -55,12 +70,19 @@ func (p *Provider) Collect(ctx context.Context, opts shared.TelemetryCollectOpti
 		return nil, nil
 	}
 
+	checkpoints := p.telemetryCheckpoints.Scope(ctx, fmt.Sprintf("file-checkpoints:codex:v1:%q:%q", accountID, sessionsDir))
+	start := time.Now()
 	var out []shared.TelemetryEvent
 	pendingCache := make(map[string]*telemetryCacheEntry)
-	for path, info := range fileInfos {
+	for _, path := range shared.RecentTelemetryFiles(fileInfos) {
+		info := fileInfos[path]
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		if checkpoints.Contains(path, info) {
+			continue
+		}
+		compressed := isCompressedSessionFile(path)
 		if entry, ok := p.telemetryCache[path]; ok {
 			// Codex session logs are append-only. Some filesystem activity can
 			// update mtime without adding bytes, which must not trigger a full
@@ -73,12 +95,14 @@ func (p *Provider) Collect(ctx context.Context, opts shared.TelemetryCollectOpti
 			// before the parser reaches EOF. In that race byteOffset can be ahead
 			// of the cached size. When a later stat catches up exactly, there are
 			// no unread bytes; falling through would replay the whole session.
-			if info.Size() == entry.byteOffset {
+			if !compressed && info.Size() == entry.byteOffset {
 				entry.modTime = info.ModTime()
 				entry.size = info.Size()
 				continue
 			}
-			if info.Size() > entry.byteOffset && entry.byteOffset >= 0 {
+			// A changed compressed rollout has no resumable byte offset; it
+			// is re-parsed in full below and the store dedups the replay.
+			if !compressed && info.Size() > entry.byteOffset && entry.byteOffset >= 0 {
 				nextState := entry.state
 				resumeOffset := entry.byteOffset
 				resumeLineNumber := entry.lineNumber
@@ -108,14 +132,18 @@ func (p *Provider) Collect(ctx context.Context, opts shared.TelemetryCollectOpti
 						lineNumber: nextLineNumber,
 						state:      nextState,
 					}
+					checkpoints.Read(path, info)
 					out = append(out, events...)
 					continue
 				}
 			}
 		} else if baselineInitialFiles && (baselineRecentWindow == 0 || info.ModTime().Before(baselineCutoff)) {
-			resumeOffset, err := baselineTelemetryResumeOffset(path, info.Size())
-			if err != nil {
-				continue
+			resumeOffset := info.Size()
+			if !compressed {
+				var err error
+				if resumeOffset, err = baselineTelemetryResumeOffset(path, info.Size()); err != nil {
+					continue
+				}
 			}
 			p.telemetryCache[path] = &telemetryCacheEntry{
 				modTime:    info.ModTime(),
@@ -125,6 +153,9 @@ func (p *Provider) Collect(ctx context.Context, opts shared.TelemetryCollectOpti
 			continue
 		}
 
+		if !checkpoints.CollectHistory(start) {
+			continue
+		}
 		state := newTelemetryParserState(path)
 		events, nextOffset, nextLineNumber, err := parseTelemetrySessionFileFrom(path, 0, 0, state)
 		if err != nil {
@@ -135,13 +166,20 @@ func (p *Provider) Collect(ctx context.Context, opts shared.TelemetryCollectOpti
 				events[i].AccountID = accountID
 			}
 		}
+		cachedSize := max(info.Size(), nextOffset)
+		if compressed {
+			// nextOffset counts decoded bytes; only the on-disk size can
+			// tell whether the compressed file changed.
+			cachedSize = info.Size()
+		}
 		pendingCache[path] = &telemetryCacheEntry{
 			modTime:    info.ModTime(),
-			size:       max(info.Size(), nextOffset),
+			size:       cachedSize,
 			byteOffset: nextOffset,
 			lineNumber: nextLineNumber,
 			state:      state,
 		}
+		checkpoints.Read(path, info)
 		out = append(out, events...)
 	}
 	for path, entry := range pendingCache {
@@ -449,7 +487,7 @@ func parseTelemetrySessionFileFrom(path string, byteOffset int64, lineNumber int
 		}
 		pending = nil
 	}
-	nextOffset, nextLineNumber, err := walkSessionFileFrom(path, byteOffset, lineNumber, func(record sessionLine) error {
+	nextOffset, nextLineNumber, err := walkSessionLines(path, byteOffset, -1, lineNumber, keepBreakdownLine, func(record sessionLine) error {
 		switch {
 		case record.SessionMeta != nil:
 			applyTelemetrySessionMeta(state, record.SessionMeta)
@@ -513,47 +551,7 @@ func parseTelemetrySessionFileFrom(path string, byteOffset int64, lineNumber int
 			if m := core.FirstNonEmpty(payload.Model, payload.ModelID); strings.TrimSpace(m) != "" {
 				eventModel = strings.TrimSpace(m)
 			}
-			if strings.TrimSpace(eventModel) == "" {
-				// Buffer early unknowns (first token_counts before any
-				// turn_context/thread_settings) and flush to first real model
-				ev := shared.TelemetryEvent{
-					SchemaVersion: "codex_session_v1",
-					Channel:       shared.TelemetryChannelJSONL,
-					OccurredAt:    occurredAt,
-					AccountID:     "codex",
-					WorkspaceID:   state.workspaceID,
-					SessionID:     state.sessionID,
-					TurnID:        turnID,
-					MessageID:     messageID,
-					ProviderID:    codexTelemetryProviderID,
-					AgentName:     "codex",
-					EventType:     shared.TelemetryEventTypeMessageUsage,
-					ModelRaw:      eventModel,
-					TokenUsage: core.TokenUsage{
-						InputTokens:     core.Int64Ptr(int64(delta.InputTokens)),
-						OutputTokens:    core.Int64Ptr(int64(delta.OutputTokens)),
-						ReasoningTokens: core.Int64Ptr(int64(delta.ReasoningOutputTokens)),
-						CacheReadTokens: core.Int64Ptr(int64(delta.CachedInputTokens)),
-						TotalTokens:     core.Int64Ptr(int64(delta.TotalTokens)),
-					},
-					Status: shared.TelemetryStatusOK,
-					Payload: map[string]any{
-						"source_file":       path,
-						"line":              record.LineNumber,
-						"upstream_provider": state.upstreamProviderID,
-						"client":            state.clientName,
-						"client_source":     state.clientSource,
-						"client_originator": state.clientOriginator,
-					},
-				}
-				pending = append(pending, &ev)
-				return nil
-			}
-			if len(pending) > 0 {
-				flushPending(eventModel)
-			}
-
-			out = append(out, shared.TelemetryEvent{
+			ev := shared.TelemetryEvent{
 				SchemaVersion: "codex_session_v1",
 				Channel:       shared.TelemetryChannelJSONL,
 				OccurredAt:    occurredAt,
@@ -582,7 +580,16 @@ func parseTelemetrySessionFileFrom(path string, byteOffset int64, lineNumber int
 					"client_source":     state.clientSource,
 					"client_originator": state.clientOriginator,
 				},
-			})
+			}
+			if strings.TrimSpace(eventModel) == "" {
+				// Label early token counts when the first model arrives.
+				pending = append(pending, &ev)
+				return nil
+			}
+			if len(pending) > 0 {
+				flushPending(eventModel)
+			}
+			out = append(out, ev)
 		case record.ResponseItem != nil:
 			item := record.ResponseItem
 			occurredAt := time.Now().UTC()

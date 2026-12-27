@@ -14,6 +14,7 @@ import (
 	"github.com/janekbaraniewski/openusage/internal/core"
 	"github.com/janekbaraniewski/openusage/internal/integrations"
 	"github.com/janekbaraniewski/openusage/internal/providers"
+	"github.com/janekbaraniewski/openusage/internal/providers/opencode"
 )
 
 type Service struct {
@@ -176,7 +177,13 @@ func (s *Service) ConnectBrowserSession(accountID, domain, cookieName, browser s
 	ctx, cancel := context.WithTimeout(s.ctx, 15*time.Second)
 	defer cancel()
 
-	cookie, err := s.cookieReader.ReadCookie(ctx, domain, cookieName, browser)
+	readCookie := s.cookieReader.ReadCookie
+	if strings.TrimPrefix(domain, ".") == opencode.ConsoleCookieDomain && cookieName == opencode.ConsoleCookieName {
+		readCookie = func(ctx context.Context, _, _, browser string) (browsercookies.Cookie, error) {
+			return opencode.ReadConsoleCookie(ctx, s.cookieReader, browser)
+		}
+	}
+	cookie, err := readCookie(ctx, domain, cookieName, browser)
 	if err != nil {
 		if errors.Is(err, browsercookies.ErrNoCookieFound) {
 			if strings.TrimSpace(browser) != "" {
