@@ -37,6 +37,7 @@ Each provider's account references its key via `api_key_env` — the name of the
 | Groq | `GROQ_API_KEY` |
 | Mistral | `MISTRAL_API_KEY` |
 | DeepSeek | `DEEPSEEK_API_KEY` |
+| MartLLM | `MARTLLM_API_KEY` |
 | Moonshot | `MOONSHOT_API_KEY` |
 | xAI | `XAI_API_KEY` |
 | Z.AI | `ZAI_API_KEY` |

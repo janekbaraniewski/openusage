@@ -59,11 +59,19 @@ func (s *Service) handleHook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tally, _ := s.ingestBatch(r.Context(), parsed.Requests)
-	if tally.ingested > 0 {
+	tally, retries := s.ingestBatch(r.Context(), parsed.Requests)
+	if tally.ingested+tally.updated > 0 {
 		s.markDataIngested()
 	}
 	warnings := append([]string(nil), parsed.Warnings...)
+	if len(retries) > 0 {
+		_, queued, flushWarnings := s.flushBacklog(r.Context(), retries, 0)
+		if queued < len(retries) {
+			writeJSONError(w, http.StatusServiceUnavailable, "could not persist all hook events")
+			return
+		}
+		warnings = append(warnings, flushWarnings...)
+	}
 	if tally.failed > 0 {
 		warnings = append(warnings, fmt.Sprintf("%d ingest failures", tally.failed))
 	}
@@ -164,11 +172,6 @@ func (s *Service) handleReadModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Re-arm the data-ingested flag so the periodic refresh loop tries
-	// again instead of sticking on stale empty templates. Without this,
-	// a single failed compute can leave the read-model cache permanently
-	// empty until the next ingest event.
-	s.markDataIngested()
 	snapshots := ReadModelTemplatesFromRequest(req, s.disabledAccounts())
 	writeJSON(w, http.StatusOK, ReadModelResponse{Snapshots: snapshots, Pending: true})
 	durationMs := time.Since(started).Milliseconds()
@@ -202,7 +205,7 @@ func readModelBudget(r *http.Request) time.Duration {
 	if err != nil || ms < 0 {
 		return maxReadModelBudget
 	}
-	return min(time.Duration(ms)*time.Millisecond, maxReadModelBudget)
+	return time.Duration(min(ms, maxReadModelBudget.Milliseconds())) * time.Millisecond
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

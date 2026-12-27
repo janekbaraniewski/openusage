@@ -111,11 +111,27 @@ type partSummary struct {
 
 func (p *Provider) System() string { return p.ID() }
 
+func (p *Provider) SetTelemetryStateStore(store shared.TelemetryStateStore) {
+	p.telemetryCacheMu.Lock()
+	defer p.telemetryCacheMu.Unlock()
+	p.telemetryCheckpoints = shared.TelemetryFileCheckpoints{Store: store}
+}
+
+func (p *Provider) FinishTelemetryCollection(ctx context.Context, committed bool) (bool, error) {
+	p.telemetryCacheMu.Lock()
+	defer p.telemetryCacheMu.Unlock()
+	if !committed {
+		clear(p.telemetryDBFingerprints)
+		clear(p.telemetryDBWatermarks)
+	}
+	return p.telemetryCheckpoints.Finish(ctx, committed)
+}
+
 func (p *Provider) DefaultCollectOptions() shared.TelemetryCollectOptions {
 	home, _ := os.UserHomeDir()
 	return shared.TelemetryCollectOptions{
 		Paths: map[string]string{
-			"db_path": filepath.Join(home, ".local", "share", "opencode", "opencode.db"),
+			"db_path": openCodeDatabasePath(home),
 		},
 		PathLists: map[string][]string{
 			"events_dirs": {
@@ -149,7 +165,11 @@ func (p *Provider) Collect(ctx context.Context, opts shared.TelemetryCollectOpti
 		if p.telemetryDBFingerprints == nil {
 			p.telemetryDBFingerprints = make(map[string]string)
 		}
+		checkpoints := p.telemetryCheckpoints.Scope(ctx, fmt.Sprintf("sqlite-checkpoints:opencode:v2:%q", accountID))
 		cachedFingerprint := p.telemetryDBFingerprints[cacheKey]
+		if checkpoints.ContainsRevision(dbPath, fingerprint) {
+			cachedFingerprint = fingerprint
+		}
 		if cachedFingerprint == "" && fingerprint != "" && opencodeBaselineExistingEnabled() {
 			p.telemetryDBFingerprints[cacheKey] = fingerprint
 			cachedFingerprint = fingerprint
@@ -164,25 +184,21 @@ func (p *Provider) Collect(ctx context.Context, opts shared.TelemetryCollectOpti
 			if statErr != nil {
 				dbInfo = nil
 			}
-			res, err := collectTelemetryFromSQLiteSince(ctx, dbPath, p.sqliteWatermarkSince(cacheKey, dbInfo))
+			since, sinceV2 := p.sqliteWatermarkSince(cacheKey, dbInfo)
+			res, err := collectTelemetryFromSQLiteSince(ctx, dbPath, since, sinceV2)
 			if err != nil {
 				return out, fmt.Errorf("collect opencode sqlite telemetry: %w", err)
 			}
 			p.storeSQLiteWatermark(cacheKey, dbInfo, res)
 			appendDedupTelemetryEvents(&out, res.Events, seenMessage, seenTools, accountID)
 
-			fingerprintAfter, err := opencodeSQLiteFingerprint(dbPath)
-			if err != nil {
-				return out, fmt.Errorf("fingerprint collected opencode sqlite telemetry: %w", err)
-			}
-			if fingerprintAfter != "" {
-				p.telemetryCacheMu.Lock()
-				if p.telemetryDBFingerprints == nil {
-					p.telemetryDBFingerprints = make(map[string]string)
-				}
-				p.telemetryDBFingerprints[cacheKey] = fingerprintAfter
-				p.telemetryCacheMu.Unlock()
-			}
+			// Cache the fingerprint from before the transaction. A writer may
+			// commit after the transaction snapshot, so a newer fingerprint
+			// must trigger another pass.
+			p.telemetryCacheMu.Lock()
+			p.telemetryDBFingerprints[cacheKey] = fingerprint
+			checkpoints.RecordRevision(dbPath, fingerprint)
+			p.telemetryCacheMu.Unlock()
 		}
 	}
 

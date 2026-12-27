@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"sync"
 	"time"
 )
@@ -62,8 +63,8 @@ func (r *Resolver) Generation() uint64 {
 }
 
 type lookupCacheKey struct {
-	model      string
-	contextLen int
+	model string
+	tier  int
 }
 
 // WithCustomOverrides seeds the resolver with a pre-loaded overrides table.
@@ -124,7 +125,8 @@ func (r *Resolver) Lookup(ctx context.Context, model string, contextLen int) (*P
 		return nil, errors.New("pricing: empty model id")
 	}
 
-	key := lookupCacheKey{model: model, contextLen: contextLen}
+	// Rates only change when usage crosses one of the known context tiers.
+	key := lookupCacheKey{model: model, tier: sort.SearchInts(tierThresholds, contextLen)}
 	r.mu.Lock()
 	if cached, ok := r.lookupCache[key]; ok {
 		r.mu.Unlock()

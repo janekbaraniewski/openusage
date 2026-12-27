@@ -148,8 +148,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				},
 			}
 			if domain, cookieName, _ := browserCookieRefForProvider(providerID); domain != "" || cookieName != "" {
-				acct.BrowserCookie.Domain = core.FirstNonEmpty(domain, acct.BrowserCookie.Domain)
-				acct.BrowserCookie.CookieName = core.FirstNonEmpty(cookieName, acct.BrowserCookie.CookieName)
+				acct.BrowserCookie.Domain = core.FirstNonEmpty(acct.BrowserCookie.Domain, domain)
+				acct.BrowserCookie.CookieName = core.FirstNonEmpty(acct.BrowserCookie.CookieName, cookieName)
 			}
 			if isAPIKeyProvider(providerID) {
 				authType = "api_key"

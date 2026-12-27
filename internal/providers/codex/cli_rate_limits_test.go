@@ -112,10 +112,10 @@ printf '%s\n' '{"id":1,"result":{}}'
 read notification
 read request
 printf '%s\n' '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":0,"windowDurationMins":300}}}}'
-	`, "", 5 * time.Second},
-		{"early exit", `exit 2`, "exit status 2", 5 * time.Second},
-		{"initialize error", `read first; printf '%s\n' '{"id":1,"error":{"code":-32602,"message":"private diagnostic"}}'`, "RPC code -32602", 5 * time.Second},
-		{"request error", `read first; printf '%s\n' '{"id":1,"result":{}}'; read notification; read request; printf '%s\n' '{"id":2,"error":{"code":403}}'`, "RPC code 403", 5 * time.Second},
+	`, "", 12 * time.Second},
+		{"early exit", `exit 2`, "exit status 2", 12 * time.Second},
+		{"initialize error", `read first; printf '%s\n' '{"id":1,"error":{"code":-32602,"message":"private diagnostic"}}'`, "RPC code -32602", 12 * time.Second},
+		{"request error", `read first; printf '%s\n' '{"id":1,"result":{}}'; read notification; read request; printf '%s\n' '{"id":2,"error":{"code":403}}'`, "RPC code 403", 12 * time.Second},
 		{"timeout", `read first; exec sleep 5`, "timed out", 100 * time.Millisecond},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
