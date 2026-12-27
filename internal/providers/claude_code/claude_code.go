@@ -41,6 +41,7 @@ type Provider struct {
 	telemetryCacheMu             sync.Mutex
 	telemetryCache               map[string]*telemetryCacheEntry // keyed by file path
 	telemetryBaselineInitialized bool
+	telemetryCheckpoints         shared.TelemetryFileCheckpoints
 }
 
 // jsonlCacheEntry caches parsed conversation records for a single JSONL file.

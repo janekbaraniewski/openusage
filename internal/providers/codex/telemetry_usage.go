@@ -24,6 +24,21 @@ const (
 
 func (p *Provider) System() string { return p.ID() }
 
+func (p *Provider) SetTelemetryStateStore(store shared.TelemetryStateStore) {
+	p.telemetryCacheMu.Lock()
+	defer p.telemetryCacheMu.Unlock()
+	p.telemetryCheckpoints = shared.TelemetryFileCheckpoints{Store: store}
+}
+
+func (p *Provider) FinishTelemetryCollection(ctx context.Context, committed bool) (bool, error) {
+	p.telemetryCacheMu.Lock()
+	defer p.telemetryCacheMu.Unlock()
+	if !committed {
+		clear(p.telemetryCache)
+	}
+	return p.telemetryCheckpoints.Finish(ctx, committed)
+}
+
 func (p *Provider) DefaultCollectOptions() shared.TelemetryCollectOptions {
 	return shared.TelemetryCollectOptions{
 		Paths: map[string]string{
@@ -55,11 +70,17 @@ func (p *Provider) Collect(ctx context.Context, opts shared.TelemetryCollectOpti
 		return nil, nil
 	}
 
+	checkpoints := p.telemetryCheckpoints.Scope(ctx, fmt.Sprintf("file-checkpoints:codex:v1:%q:%q", accountID, sessionsDir))
+	start := time.Now()
 	var out []shared.TelemetryEvent
 	pendingCache := make(map[string]*telemetryCacheEntry)
-	for path, info := range fileInfos {
+	for _, path := range shared.RecentTelemetryFiles(fileInfos) {
+		info := fileInfos[path]
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		if checkpoints.Contains(path, info) {
+			continue
 		}
 		compressed := isCompressedSessionFile(path)
 		if entry, ok := p.telemetryCache[path]; ok {
@@ -111,6 +132,7 @@ func (p *Provider) Collect(ctx context.Context, opts shared.TelemetryCollectOpti
 						lineNumber: nextLineNumber,
 						state:      nextState,
 					}
+					checkpoints.Read(path, info, nextOffset)
 					out = append(out, events...)
 					continue
 				}
@@ -131,6 +153,9 @@ func (p *Provider) Collect(ctx context.Context, opts shared.TelemetryCollectOpti
 			continue
 		}
 
+		if !checkpoints.CollectHistory(start) {
+			continue
+		}
 		state := newTelemetryParserState(path)
 		events, nextOffset, nextLineNumber, err := parseTelemetrySessionFileFrom(path, 0, 0, state)
 		if err != nil {
@@ -153,6 +178,11 @@ func (p *Provider) Collect(ctx context.Context, opts shared.TelemetryCollectOpti
 			byteOffset: nextOffset,
 			lineNumber: nextLineNumber,
 			state:      state,
+		}
+		if compressed {
+			checkpoints.Read(path, info, info.Size())
+		} else {
+			checkpoints.Read(path, info, nextOffset)
 		}
 		out = append(out, events...)
 	}
