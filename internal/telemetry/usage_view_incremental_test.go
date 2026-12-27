@@ -40,8 +40,8 @@ func TestUsageViewIncrementalState_AppliesInsertAndWinnerReplacement(t *testing.
 	if first.EventCount != 1 || first.Activity.InputTokens != 10 {
 		t.Fatalf("unexpected cold aggregate: %+v", first.Activity)
 	}
-	entry, ok := globalUsageViewCache.lookup(usageViewCacheKey(namespace, filter))
-	if !ok || entry.state == nil {
+	entry := globalUsageViewCache.entry(usageViewCacheKey(namespace, filter))
+	if entry.state == nil {
 		t.Fatal("expected cold build to retain incremental winner state")
 	}
 	state := entry.state
@@ -73,8 +73,8 @@ func TestUsageViewIncrementalState_AppliesInsertAndWinnerReplacement(t *testing.
 	if second.EventCount != 1 || second.Activity.InputTokens != 25 {
 		t.Fatalf("replacement was not applied incrementally: count=%d activity=%+v", second.EventCount, second.Activity)
 	}
-	entry, ok = globalUsageViewCache.lookup(usageViewCacheKey(namespace, filter))
-	if !ok || entry.state != state {
+	entry = globalUsageViewCache.entry(usageViewCacheKey(namespace, filter))
+	if entry.state == nil || entry.state != state {
 		t.Fatal("incremental refresh rebuilt winner state")
 	}
 	if entry.state.appliedChanges == 0 {
@@ -214,7 +214,7 @@ func TestUsageViewIncrementalState_AdvancesRollingCutoffWithoutColdBuild(t *test
 	if err != nil || first.EventCount != 2 {
 		t.Fatalf("cold rolling view: count=%d err=%v", first.EventCount, err)
 	}
-	entry, _ := globalUsageViewCache.lookup(usageViewCacheKey(namespace, firstFilter))
+	entry := globalUsageViewCache.entry(usageViewCacheKey(namespace, firstFilter))
 	state := entry.state
 
 	secondFilter := firstFilter
@@ -226,7 +226,7 @@ func TestUsageViewIncrementalState_AdvancesRollingCutoffWithoutColdBuild(t *test
 	if second.EventCount != 1 {
 		t.Fatalf("expected expired event to leave window, got count=%d", second.EventCount)
 	}
-	entry, _ = globalUsageViewCache.lookup(usageViewCacheKey(namespace, secondFilter))
+	entry = globalUsageViewCache.entry(usageViewCacheKey(namespace, secondFilter))
 	if entry.state != state {
 		t.Fatal("rolling cutoff movement cold-rebuilt the incremental state")
 	}

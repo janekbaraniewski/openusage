@@ -292,18 +292,9 @@ func (s *Store) Init(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS idx_usage_events_provider_window ON usage_events(provider_id, account_id, occurred_at);`,
 		`CREATE INDEX IF NOT EXISTS idx_usage_events_provider_account_type_occurred ON usage_events(provider_id, account_id, event_type, occurred_at DESC);`,
 		`CREATE INDEX IF NOT EXISTS idx_usage_events_type_provider ON usage_events(event_type, provider_id);`,
-		// Append-only invalidation log for the incremental usage read model. The
-		// payload stays deliberately small: readers already retain the previous
-		// winner and can reload the changed event by ID. Recording deletes is
-		// essential because retention can remove the current logical winner.
-		//
-		// Coalesce key: (event_id, operation). The same (event_id, op) pair is
-		// only stored once, and triggers use INSERT OR IGNORE. This collapses
-		// the historical "many UPDATEs per event" pattern (the candidate/winner
-		// churn) to one row per (event_id, op) instead of N. The seq column
-		// remains monotonic because SQLite still consumes a sequence value for
-		// ignored inserts, so the read-side "what changed since cursor N"
-		// protocol is preserved.
+		// The invalidation log keeps one row per (event_id, operation).
+		// Repeated updates advance their sequence so a warm reader observes
+		// them. Deletes let the reader remove stale winners after retention.
 		`CREATE TABLE IF NOT EXISTS usage_event_changes (
 			seq INTEGER PRIMARY KEY AUTOINCREMENT,
 			event_id TEXT NOT NULL,
@@ -320,18 +311,20 @@ func (s *Store) Init(ctx context.Context) error {
 			AFTER INSERT ON usage_events BEGIN
 				INSERT OR IGNORE INTO usage_event_changes(event_id, operation) VALUES (NEW.event_id, 'insert');
 			END;`,
-		`CREATE TRIGGER IF NOT EXISTS trg_usage_events_change_update
+		`DROP TRIGGER IF EXISTS trg_usage_events_change_update;`,
+		`CREATE TRIGGER IF NOT EXISTS trg_usage_events_change_update_v2
 			AFTER UPDATE ON usage_events BEGIN
-				INSERT OR IGNORE INTO usage_event_changes(event_id, operation) VALUES (NEW.event_id, 'update');
+				INSERT OR REPLACE INTO usage_event_changes(event_id, operation) VALUES (NEW.event_id, 'update');
 			END;`,
 		`CREATE TRIGGER IF NOT EXISTS trg_usage_events_change_delete
 			AFTER DELETE ON usage_events BEGIN
 				INSERT OR IGNORE INTO usage_event_changes(event_id, operation) VALUES (OLD.event_id, 'delete');
 			END;`,
-		`CREATE TRIGGER IF NOT EXISTS trg_usage_raw_payload_change
+		`DROP TRIGGER IF EXISTS trg_usage_raw_payload_change;`,
+		`CREATE TRIGGER IF NOT EXISTS trg_usage_raw_payload_change_v2
 			AFTER UPDATE OF source_payload ON usage_raw_events
 			WHEN OLD.source_payload IS NOT NEW.source_payload BEGIN
-				INSERT OR IGNORE INTO usage_event_changes(event_id, operation)
+				INSERT OR REPLACE INTO usage_event_changes(event_id, operation)
 				SELECT event_id, 'update' FROM usage_events WHERE raw_event_id = NEW.raw_event_id;
 			END;`,
 		`CREATE INDEX IF NOT EXISTS idx_usage_raw_events_source_system ON usage_raw_events(source_system);`,
@@ -527,6 +520,15 @@ func (s *Store) ingestInTx(ctx context.Context, ex *ingestExec, req IngestReques
 		return IngestResult{}, fmt.Errorf("telemetry: marshal payload: %w", err)
 	}
 
+	dedupKey := BuildDedupKey(norm)
+	existing, err := loadCanonicalEventByDedupKey(ctx, ex, dedupKey)
+	if err == nil {
+		return mergeCanonicalEvent(ctx, ex, existing, norm)
+	}
+	if err != sql.ErrNoRows {
+		return IngestResult{}, fmt.Errorf("telemetry: lookup dedup key: %w", err)
+	}
+
 	rawEventID, err := newUUID()
 	if err != nil {
 		return IngestResult{}, fmt.Errorf("telemetry: create raw event id: %w", err)
@@ -536,24 +538,7 @@ func (s *Store) ingestInTx(ctx context.Context, ex *ingestExec, req IngestReques
 		return IngestResult{}, fmt.Errorf("telemetry: create event id: %w", err)
 	}
 	now := s.now().UTC()
-	dedupKey := BuildDedupKey(norm)
 	payloadHash := sha256.Sum256(payloadBytes)
-
-	existing, found, err := findEventByDedupKey(ctx, ex, dedupKey)
-	if err != nil {
-		return IngestResult{}, fmt.Errorf("telemetry: lookup dedup key: %w", err)
-	}
-	if found {
-		if enrichErr := enrichEventByDedupKey(ctx, ex, dedupKey, norm); enrichErr != nil {
-			return IngestResult{}, fmt.Errorf("telemetry: enrich dedup event: %w", enrichErr)
-		}
-		return IngestResult{
-			Status:     "accepted",
-			Deduped:    true,
-			EventID:    existing.EventID,
-			RawEventID: existing.RawEventID,
-		}, nil
-	}
 
 	if _, err := ex.exec(ctx, sqlInsertRawEvent,
 		rawEventID,
@@ -600,22 +585,11 @@ func (s *Store) ingestInTx(ctx context.Context, ex *ingestExec, req IngestReques
 	)
 	if err != nil {
 		if isUniqueConstraintError(err, "usage_events.dedup_key") {
-			existing, found, lookupErr := findEventByDedupKey(ctx, ex, dedupKey)
+			existing, lookupErr := loadCanonicalEventByDedupKey(ctx, ex, dedupKey)
 			if lookupErr != nil {
 				return IngestResult{}, fmt.Errorf("telemetry: lookup dedup event: %w", lookupErr)
 			}
-			if !found {
-				return IngestResult{}, fmt.Errorf("telemetry: dedup event disappeared for key %q", dedupKey)
-			}
-			if enrichErr := enrichEventByDedupKey(ctx, ex, dedupKey, norm); enrichErr != nil {
-				return IngestResult{}, fmt.Errorf("telemetry: enrich dedup event: %w", enrichErr)
-			}
-			return IngestResult{
-				Status:     "accepted",
-				Deduped:    true,
-				EventID:    existing.EventID,
-				RawEventID: existing.RawEventID,
-			}, nil
+			return mergeCanonicalEvent(ctx, ex, existing, norm)
 		}
 		return IngestResult{}, fmt.Errorf("telemetry: insert canonical event: %w", err)
 	}
@@ -645,31 +619,9 @@ const sqlInsertCanonicalEvent = `
 	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
-type storedDedupEventRef struct {
-	EventID    string
-	RawEventID string
-}
-
-func findEventByDedupKey(ctx context.Context, ex *ingestExec, dedupKey string) (storedDedupEventRef, bool, error) {
-	var ref storedDedupEventRef
-	row, err := ex.queryRow(ctx,
-		`SELECT event_id, raw_event_id FROM usage_events WHERE dedup_key = ? LIMIT 1`,
-		dedupKey,
-	)
-	if err == nil {
-		err = row.Scan(&ref.EventID, &ref.RawEventID)
-	}
-	if err != nil {
-		if err == sql.ErrNoRows {
-			return storedDedupEventRef{}, false, nil
-		}
-		return storedDedupEventRef{}, false, err
-	}
-	return ref, true, nil
-}
-
 type storedCanonicalEvent struct {
 	EventID        string
+	RawEventID     string
 	SourceChannel  string
 	ProviderID     sql.NullString
 	AccountID      sql.NullString
@@ -698,6 +650,7 @@ func loadCanonicalEventByDedupKey(ctx context.Context, ex *ingestExec, dedupKey 
 	r, err := ex.queryRow(ctx, `
 		SELECT
 			e.event_id,
+			e.raw_event_id,
 			e.provider_id,
 			e.account_id,
 			e.workspace_id,
@@ -729,6 +682,7 @@ func loadCanonicalEventByDedupKey(ctx context.Context, ex *ingestExec, dedupKey 
 	}
 	err = r.Scan(
 		&row.EventID,
+		&row.RawEventID,
 		&row.ProviderID,
 		&row.AccountID,
 		&row.WorkspaceID,
@@ -754,14 +708,9 @@ func loadCanonicalEventByDedupKey(ctx context.Context, ex *ingestExec, dedupKey 
 	return row, err
 }
 
-// enrichEventByDedupKey merges duplicate canonical fields with source priority.
-// Hook payloads take precedence over file/sqlite events when both provide values.
-func enrichEventByDedupKey(ctx context.Context, ex *ingestExec, dedupKey string, norm IngestRequest) error {
-	current, err := loadCanonicalEventByDedupKey(ctx, ex, dedupKey)
-	if err != nil {
-		return err
-	}
-
+// mergeCanonicalEvent merges duplicate fields by source priority.
+func mergeCanonicalEvent(ctx context.Context, ex *ingestExec, current storedCanonicalEvent, norm IngestRequest) (IngestResult, error) {
+	result := IngestResult{Status: "accepted", Deduped: true, EventID: current.EventID, RawEventID: current.RawEventID}
 	override := sourceChannelPriority(norm.SourceChannel) > sourceChannelPriority(SourceChannel(current.SourceChannel))
 
 	providerID := chooseString(current.ProviderID, norm.ProviderID, override)
@@ -815,10 +764,10 @@ func enrichEventByDedupKey(ctx context.Context, ex *ingestExec, dedupKey string,
 		requests:         requests,
 		status:           status,
 	}) {
-		return nil
+		return result, nil
 	}
 
-	_, err = ex.exec(ctx, `
+	_, err := ex.exec(ctx, `
 		UPDATE usage_events
 		SET
 			provider_id = ?,
@@ -865,10 +814,14 @@ func enrichEventByDedupKey(ctx context.Context, ex *ingestExec, dedupKey string,
 		string(status),
 		current.EventID,
 	)
-	return err
+	if err != nil {
+		return IngestResult{}, fmt.Errorf("telemetry: enrich dedup event: %w", err)
+	}
+	result.Updated = true
+	return result, nil
 }
 
-// canonicalEventFields is the merged result enrichEventByDedupKey is about to
+// canonicalEventFields is the merged result mergeCanonicalEvent is about to
 // write, in the same nullable-or-zero form the UPDATE binds.
 type canonicalEventFields struct {
 	providerID       string

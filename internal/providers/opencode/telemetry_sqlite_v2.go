@@ -3,6 +3,7 @@ package opencode
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/janekbaraniewski/openusage/internal/providers/shared"
 )
@@ -11,14 +12,32 @@ import (
 // builds, which replaced the message/part tables. Only assistant rows carry
 // token usage and cost; their data column has the same shape as a legacy
 // message row.
-func collectSQLiteV2Events(ctx context.Context, q sqliteQuerier, dbPath string) ([]shared.TelemetryEvent, error) {
-	rows, err := q.QueryContext(ctx, `
+func collectSQLiteV2Events(ctx context.Context, q sqliteQuerier, dbPath string, from *int64, hasLegacy bool) ([]shared.TelemetryEvent, error) {
+	// OpenCode installations exist with either session table name.
+	sessionTable := "session_v2"
+	hasSessionV2, err := sqliteTableExists(ctx, q, sessionTable)
+	if err != nil {
+		return nil, err
+	}
+	if !hasSessionV2 {
+		sessionTable = "session"
+	}
+	query := `
 		SELECT m.id, m.session_id, m.time_created, m.time_updated, m.data, COALESCE(s.directory, '')
 		FROM session_message m
-		LEFT JOIN session_v2 s ON s.id = m.session_id
+		LEFT JOIN ` + sessionTable + ` s ON s.id = m.session_id
 		WHERE m.type = 'assistant'
-		ORDER BY m.time_updated ASC
-	`)
+	`
+	// Keep legacy step-level detail for migrated messages with matching IDs.
+	if hasLegacy {
+		query += ` AND NOT EXISTS (SELECT 1 FROM message old WHERE old.id = m.id)`
+	}
+	var args []any
+	if from != nil {
+		query += ` AND m.time_updated >= ?`
+		args = append(args, *from)
+	}
+	rows, err := q.QueryContext(ctx, query+` ORDER BY m.time_updated ASC`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query opencode sqlite session_message rows: %w", err)
 	}
@@ -47,24 +66,39 @@ func collectSQLiteV2Events(ctx context.Context, q sqliteQuerier, dbPath string) 
 		u := extractUsage(payload)
 		completedAt := ptrInt64FromFloat(shared.FirstPathNumber(payload, []string{"time", "completed"}))
 		createdAt := ptrInt64FromFloat(shared.FirstPathNumber(payload, []string{"time", "created"}))
-		if !hasUsage(u) {
-			continue
+		if hasUsage(u) {
+			out = append(out, buildSQLiteMessageTableEvent(
+				dbPath,
+				"session_message",
+				messageIDRaw,
+				sessionIDRaw,
+				timeCreated,
+				timeUpdated,
+				completedAt,
+				createdAt,
+				sessionDir,
+				payload,
+				partSummary{},
+				u,
+			))
 		}
 
-		out = append(out, buildSQLiteMessageTableEvent(
-			dbPath,
-			"session_message",
-			messageIDRaw,
-			sessionIDRaw,
-			timeCreated,
-			timeUpdated,
-			completedAt,
-			createdAt,
-			sessionDir,
-			payload,
-			partSummary{},
-			u,
-		))
+		// Newer OpenCode versions store tools inline in assistant content.
+		content, _ := payload["content"].([]any)
+		for _, raw := range content {
+			part, _ := raw.(map[string]any)
+			if shared.FirstPathString(part, []string{"type"}) != "tool" {
+				continue
+			}
+			id := shared.FirstPathString(part, []string{"id"})
+			statusRaw := strings.ToLower(shared.FirstPathString(part, []string{"state", "status"}))
+			status, include := mapToolStatus(statusRaw)
+			if id == "" || !include {
+				continue
+			}
+			out = append(out, buildSQLiteToolEvent(dbPath, "session_message", id, messageIDRaw,
+				sessionIDRaw, timeCreated, timeUpdated, sessionDir, part, payload, status, statusRaw))
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return out, fmt.Errorf("iterate opencode sqlite session_message rows: %w", err)

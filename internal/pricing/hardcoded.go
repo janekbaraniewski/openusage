@@ -51,6 +51,60 @@ var hardcodedTable = map[string]Price{
 		CacheWriteCostPerMillion: 18.75,
 		ContextWindow:            200_000,
 	},
+	"claude-opus-4-5": {
+		ModelID: "claude-opus-4-5", Provider: "anthropic",
+		InputCostPerMillion: 5, OutputCostPerMillion: 25,
+		CacheReadCostPerMillion: 0.5, CacheWriteCostPerMillion: 6.25,
+		ContextWindow: 200_000,
+	},
+	"claude-opus-4-6": {
+		ModelID: "claude-opus-4-6", Provider: "anthropic",
+		InputCostPerMillion: 5, OutputCostPerMillion: 25,
+		CacheReadCostPerMillion: 0.5, CacheWriteCostPerMillion: 6.25,
+		ContextWindow: 1_000_000,
+	},
+	"claude-opus-4-7": {
+		ModelID: "claude-opus-4-7", Provider: "anthropic",
+		InputCostPerMillion: 5, OutputCostPerMillion: 25,
+		CacheReadCostPerMillion: 0.5, CacheWriteCostPerMillion: 6.25,
+		ContextWindow: 1_000_000,
+	},
+	"claude-opus-4-8": {
+		ModelID: "claude-opus-4-8", Provider: "anthropic",
+		InputCostPerMillion: 5, OutputCostPerMillion: 25,
+		CacheReadCostPerMillion: 0.5, CacheWriteCostPerMillion: 6.25,
+		ContextWindow: 1_000_000,
+	},
+	"claude-opus-5-5": {
+		ModelID: "claude-opus-5-5", Provider: "anthropic",
+		InputCostPerMillion: 4, OutputCostPerMillion: 20,
+		CacheReadCostPerMillion: 0.2, CacheWriteCostPerMillion: 5,
+		ContextWindow: 1_000_000,
+	},
+	"claude-sonnet-4-5": {
+		ModelID: "claude-sonnet-4-5", Provider: "anthropic",
+		InputCostPerMillion: 3, OutputCostPerMillion: 15,
+		CacheReadCostPerMillion: 0.3, CacheWriteCostPerMillion: 3.75,
+		ContextWindow: 200_000,
+	},
+	"claude-sonnet-4-6": {
+		ModelID: "claude-sonnet-4-6", Provider: "anthropic",
+		InputCostPerMillion: 3, OutputCostPerMillion: 15,
+		CacheReadCostPerMillion: 0.3, CacheWriteCostPerMillion: 3.75,
+		ContextWindow: 1_000_000,
+	},
+	"claude-haiku-4-5": {
+		ModelID: "claude-haiku-4-5", Provider: "anthropic",
+		InputCostPerMillion: 1, OutputCostPerMillion: 5,
+		CacheReadCostPerMillion: 0.1, CacheWriteCostPerMillion: 1.25,
+		ContextWindow: 200_000,
+	},
+	"claude-haiku-5-5": {
+		ModelID: "claude-haiku-5-5", Provider: "anthropic",
+		InputCostPerMillion: 0.1, OutputCostPerMillion: 0.5,
+		CacheReadCostPerMillion: 0.01, CacheWriteCostPerMillion: 0.125,
+		ContextWindow: 1_000_000,
+	},
 	"claude-sonnet-4-20250514": {
 		ModelID:                  "claude-sonnet-4-20250514",
 		Provider:                 "anthropic",
@@ -209,15 +263,23 @@ var hardcodedRevision = time.Date(2025, time.February, 1, 0, 0, 0, 0, time.UTC)
 
 // lookupHardcoded returns a copy of the hardcoded Price for `model` if any
 // of the fuzzy candidates resolve to an entry in the table.
+// LookupOffline resolves bundled prices without reading a disk cache or using
+// the network. Only known identifiers and aliases are accepted.
+func LookupOffline(model string) (Price, bool) {
+	for _, key := range fuzzyCandidates(model) {
+		if p, ok := hardcodedTable[key]; ok {
+			p.Source = SourceHardcoded
+			p.LastUpdated = hardcodedRevision
+			return p, true
+		}
+	}
+	return Price{}, false
+}
+
+var hardcodedIndex = buildFuzzyKeyIndex(hardcodedTable)
+
 func lookupHardcoded(model string) (Price, bool) {
-	if len(hardcodedTable) == 0 {
-		return Price{}, false
-	}
-	keys := make([]string, 0, len(hardcodedTable))
-	for k := range hardcodedTable {
-		keys = append(keys, k)
-	}
-	hit, ok := bestFuzzyMatch(model, keys)
+	hit, ok := bestFuzzyMatchIndexed(model, hardcodedIndex)
 	if !ok {
 		return Price{}, false
 	}

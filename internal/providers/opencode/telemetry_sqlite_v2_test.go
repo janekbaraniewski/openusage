@@ -105,7 +105,7 @@ func TestCollectSQLiteV2Events(t *testing.T) {
 				t.Fatalf("open db: %v", err)
 			}
 			defer db.Close()
-			events, err := collectSQLiteV2Events(context.Background(), db, path)
+			events, err := collectSQLiteV2Events(context.Background(), db, path, nil, false)
 			if err != nil {
 				t.Fatalf("collectSQLiteV2Events: %v", err)
 			}
@@ -122,7 +122,7 @@ func TestCollectSQLiteV2Events(t *testing.T) {
 func TestCollectTelemetryFromSQLiteSince_RoutesToSessionMessage(t *testing.T) {
 	path := newSessionMessageTestDB(t, sessionMessageInsert("msg_a", "assistant", assistantWithUsage))
 
-	res, err := collectTelemetryFromSQLiteSince(context.Background(), path, nil)
+	res, err := collectTelemetryFromSQLiteSince(context.Background(), path, nil, nil)
 	if err != nil {
 		t.Fatalf("collectTelemetryFromSQLiteSince: %v", err)
 	}
@@ -173,5 +173,46 @@ func TestNormalizeSessionMessageModel(t *testing.T) {
 				t.Errorf("modelID = %v, want %v", got, tt.wantID)
 			}
 		})
+	}
+}
+
+func TestCollectSQLiteMixedSchemasIncrementally(t *testing.T) {
+	path := newSessionMessageTestDB(t,
+		`ALTER TABLE session_v2 RENAME TO session`,
+		`CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL)`,
+		`INSERT INTO session VALUES ('sess-1', '/work/legacy')`,
+		insertMessage("shared", incBase, 12),
+		sessionMessageInsert("shared", "assistant", assistantWithUsage),
+		sessionMessageInsert("v2-old", "assistant", assistantWithUsage),
+		sessionMessageInsert("v2-current", "assistant", assistantWithUsage),
+		`UPDATE session_message SET time_updated = time_updated - 999999 WHERE id = 'v2-old'`,
+	)
+	ctx := context.Background()
+	first, err := collectTelemetryFromSQLiteSince(ctx, path, nil, nil)
+	if err != nil || len(first.Events) != 3 || !first.HasWatermark || first.V2Watermark == nil {
+		t.Fatalf("full read = %d events, legacy watermark %t, v2 watermark %v, error %v",
+			len(first.Events), first.HasWatermark, first.V2Watermark, err)
+	}
+	second, err := collectTelemetryFromSQLiteSince(ctx, path, &first.Watermark, first.V2Watermark)
+	if err != nil || len(second.Events) != 2 || second.Events[0].MessageID != "v2-current" || second.Events[1].MessageID != "shared" {
+		t.Fatalf("incremental read = %v, error %v", second.Events, err)
+	}
+}
+
+func TestCollectSQLiteV2InlineTools(t *testing.T) {
+	path := newSessionMessageTestDB(t, sessionMessageInsert("msg", "assistant", `{
+		"model":{"id":"claude-haiku-5-5","providerID":"anthropic"},
+		"content":[
+			{"type":"tool","id":"call-1","name":"read","state":{"status":"completed","input":{"filePath":"example.go"}}},
+			{"type":"tool","id":"call-2","name":"bash","state":{"status":"running"}}
+		]
+	}`))
+	events, err := CollectTelemetryFromSQLite(context.Background(), path)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("got %d events, error %v", len(events), err)
+	}
+	got := events[0]
+	if got.EventType != shared.TelemetryEventTypeToolUsage || got.ToolCallID != "call-1" || got.ToolName != "read" || got.ModelRaw != "claude-haiku-5-5" {
+		t.Fatalf("unexpected tool event: %+v", got)
 	}
 }

@@ -218,6 +218,7 @@ Tracks credits, activity, generation stats, and per-model breakdown across multi
 | **Groq** | `GROQ_API_KEY` | Rate limits, daily usage windows |
 | **Mistral AI** | `MISTRAL_API_KEY` | Subscription, usage endpoints |
 | **DeepSeek** | `DEEPSEEK_API_KEY` | Rate limits, account balance |
+| **MartLLM** | `MARTLLM_API_KEY` | Available, held, and total prepaid credit in USD |
 | **Moonshot (Kimi)** | `MOONSHOT_API_KEY` | Balance breakdown (cash + voucher), org limits, tier; supports api.moonshot.ai (default) and api.moonshot.cn |
 | **Perplexity** | Browser session at console.perplexity.ai | Tier, balance, lifetime spend, auto-reload, 30d usage analytics |
 | **OpenCode (Zen + Console)** | `OPENCODE_API_KEY` / `ZEN_API_KEY` + browser session at opencode.ai | Zen models (API key) + balance, monthly limit/usage, subscription, payment method (cookie) |

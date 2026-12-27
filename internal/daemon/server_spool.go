@@ -43,7 +43,7 @@ func (s *Service) flushSpoolBacklog(ctx context.Context, maxTotal int) {
 	}
 
 	flush, warnings := FlushInBatches(ctx, s.pipeline, maxTotal)
-	if flush.Ingested > 0 {
+	if flush.Ingested+flush.Updated > 0 {
 		s.markDataIngested()
 	}
 	if flush.Processed > 0 || len(warnings) > 0 {
@@ -161,7 +161,6 @@ func (s *Service) processHookSpool(ctx context.Context, dir string) {
 
 		data, readErr := os.ReadFile(path)
 		if readErr != nil {
-			_ = os.Remove(path)
 			processed++
 			continue
 		}
@@ -180,12 +179,21 @@ func (s *Service) processHookSpool(ctx context.Context, dir string) {
 			continue
 		}
 
-		tally, _ := s.ingestBatch(ctx, parsed.Requests)
-		if tally.ingested > 0 {
+		tally, retries := s.ingestBatch(ctx, parsed.Requests)
+		if tally.ingested+tally.updated > 0 {
 			s.markDataIngested()
 		}
-		_ = os.Remove(path)
 		processed++
+		if len(retries) > 0 {
+			flush, queued, _ := s.flushBacklog(ctx, retries, 0)
+			if flush.Ingested+flush.Updated > 0 {
+				s.markDataIngested()
+			}
+			if queued < len(retries) {
+				continue
+			}
+		}
+		_ = os.Remove(path)
 
 		s.infof(
 			"hook_spool_ingest",
