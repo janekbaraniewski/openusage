@@ -2,8 +2,11 @@ package daemon
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -139,5 +142,30 @@ func TestHandleRoutineReportPersistsAndDeduplicates(t *testing.T) {
 	metric, ok := snapshots["claude"].Metrics["client_claude_code_routine_cloud_total_tokens"]
 	if !ok || metric.Used == nil || *metric.Used != 120 {
 		t.Fatalf("Routine Cloud total metric = %+v, exists=%v; want 120 tokens", metric, ok)
+	}
+}
+
+func TestRoutineReportBindFailureLeavesDaemonSocketAvailable(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+
+	dir := t.TempDir()
+	cfg := Config{
+		DBPath:            filepath.Join(dir, "telemetry.db"),
+		SpoolDir:          filepath.Join(dir, "spool"),
+		SocketPath:        filepath.Join(dir, "daemon.sock"),
+		RoutineListenAddr: listener.Addr().String(),
+		RoutineToken:      "secret",
+		RoutineAccountID:  "claude",
+	}
+	svc, err := startService(t.Context(), cfg)
+	if err == nil || !strings.Contains(err.Error(), "listen routine report endpoint") {
+		t.Fatalf("startService() = %v, %v; want bind failure", svc, err)
+	}
+	if _, err := os.Stat(cfg.SocketPath); !os.IsNotExist(err) {
+		t.Fatalf("stat daemon socket after bind failure: %v; want no socket", err)
 	}
 }
